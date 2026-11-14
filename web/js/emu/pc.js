@@ -63,6 +63,21 @@ export class PC {
     this.reset();
   }
 
+  // another processor, speed or video card for this PC, and switched on again (reset()) with
+  // nothing on C:. A page should do this rather than make a new PC: JavaScript engines run a
+  // second PC's code about a third slower than the first's, compiled for the first's objects.
+  configure({ cpu = this.model, video = this.card, mhz = 0, startTime = null } = {}) {
+    this.model = ['286', '386', '486'].includes(String(cpu)) ? String(cpu) : '386';
+    this.card = ['cga', 'ega', 'vga'].includes(video) ? video : 'vga';
+    this.mhz = mhz || MHZ[this.model];
+    this.hz = this.mhz * 1e6;
+    this.cpu.setModel(this.model);
+    this.video.setCard(this.card);
+    this.files.clear();
+    this.startTime = startTime || new Date();
+    this.reset();
+  }
+
   get time() { return this.cpu.cycles / this.hz; }
   get ticks() { return this.cpu.cycles * PIT_HZ / this.hz; }
   get clock() { return this.hz; }

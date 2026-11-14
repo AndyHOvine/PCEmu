@@ -50,9 +50,7 @@ const RGBI_RGBA = Uint32Array.from({ length: 64 }, (_, i) => rgba(rgbiColour(i))
 export class Video {
   constructor(m, card = 'vga') {
     this.m = m;
-    this.card = card;
-    this.isCga = card === 'cga';
-    this.isEga = card === 'ega';
+    this.setCard(card);
     this.planes = new Uint8Array(0x40000);
     this.cgaMem = new Uint8Array(0x4000);
     this.fb = new Uint32Array(320 * 200);
@@ -60,6 +58,13 @@ export class Video {
     this.lineBuf = new Uint32Array(1024);
     this.idx = new Uint8Array(1024); // a line's colour numbers before the palette
     this.reset();
+  }
+
+  // the CGA, EGA or VGA (then reset())
+  setCard(card) {
+    this.card = card;
+    this.isCga = card === 'cga';
+    this.isEga = card === 'ega';
   }
 
   reset() {

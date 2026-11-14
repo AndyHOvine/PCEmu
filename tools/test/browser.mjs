@@ -224,6 +224,11 @@ try {
   check('load state slot 1', loaded === true);
   check('the settings panel opens', await p.eval('([...document.querySelectorAll(".pc-toolbar button")].find((b) => b.title === "Settings").click(), !document.querySelector(".pc-panel").hidden)'));
   check('the 486 from the settings', await p.eval('(window.pcemu.setMachine({ cpu: "486" }), window.pcemu.machine.model)') === '486');
+  // a new speed: the same PC object set up again (a new one would run a third slower)
+  check('100 MHz from the settings: the same PC, switched on again', await p.eval('(window.before = window.pcemu.machine, window.pcemu.setMachine({ mhz: 100 }), window.pcemu.machine === window.before && window.pcemu.machine.hz === 100e6 && window.pcemu.machine.cpu.cycles < 1e6)'));
+  let again = 0;
+  for (let i = 0; i < 20 && again < 30; i++) { await sleep(200); again = await p.eval(peekW('pcemu', COUNT)); }
+  check('the program runs again at 100 MHz', again >= 30, String(again));
   check('no script errors on the page', !errorsOf(p).length, JSON.stringify(errorsOf(p)).slice(0, 500));
 
   // ---- Hewco's way: the class made by hand, media from addFile, VS Code's full screen

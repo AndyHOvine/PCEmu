@@ -729,6 +729,41 @@ for (const video of ['vga', 'cga', 'ega']) {
   check('the teletype scrolls at the bottom', lines.length === 24 && lines.every((l) => l === 'x'), String(lines.length));
 }
 
+// ---------------------------------------------------------------- configure: the same PC set up again
+{
+  // loops counted in one BIOS tick: twice the speed, about twice the loops
+  const src = `
+    mov ax, 40h / mov es, ax
+    mov bx, [es:6Ch]
+  w: cmp bx, [es:6Ch] / je w
+    mov bx, [es:6Ch] / xor cx, cx
+  c: mov si, 20
+  d: dec si / jnz d
+    inc cx / cmp bx, [es:6Ch] / je c
+    mov [cs:n], cx
+    mov ah, 12h / mov bl, 10h / int 10h / mov [cs:ega], bl
+    mov ax, 4C00h / int 21h
+  n: dw 0
+  ega: db 0
+  `;
+  const at = labelsOf(src);
+  const go = (m) => { m.loadExe(com(src), { name: 'TEST.COM' }); for (let i = 0; i < 30 && !m.exited; i++) m.runFrame(); return m.peekWord(m.dos.psp, at.n); };
+  const m = new PC({ cpu: '486', mhz: 33 });
+  m.files.set('OLD.TXT', new Uint8Array(1));
+  const slow = go(m);
+  const cpu0 = m.cpu, video0 = m.video;
+  m.configure({ mhz: 66 });
+  check('configure: the same objects, the new speed, C: empty', m.cpu === cpu0 && m.video === video0 && m.model === '486' && m.cpu.level === 2 && m.hz === 66e6 && m.files.size === 0 && !m.exited);
+  const fast = go(m);
+  check('configure: a 486 at 66 MHz does twice the loops it did at 33 (both run afresh)', m.exited && Math.abs(fast / slow - 2) < 0.1, `${slow} then ${fast}`);
+  m.configure({ cpu: '286', video: 'cga', mhz: 8 });
+  go(m);
+  check('configure: a CGA (no EGA BIOS) on an 8 MHz 286', m.exited && m.video.isCga && m.cpu.level === 0 && m.peek(m.dos.psp, at.ega) === 0x10);
+  m.configure({ video: 'ega' });
+  go(m);
+  check('configure: the EGA, the processor kept and its usual speed', m.exited && m.video.isEga && m.model === '286' && m.mhz === 12 && m.peek(m.dos.psp, at.ega) !== 0x10);
+}
+
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
 

@@ -63,13 +63,10 @@ export class Cpu {
   // mem: Uint8Array of at least 1 MB + 64K + 4. io: the machine (memRead/memWrite for
   // A0000h-BFFFFh, portIn/portOut) or null
   constructor({ model = '386', mem = null, io = null } = {}) {
-    this.model = model;
-    this.level = model === '286' ? 0 : model === '386' ? 1 : 2;
-    this.is386 = this.level >= 1;
+    this.t = {};
+    this.setModel(model);
     this.mem = mem || new Uint8Array(0x110010);
     this.io = io;
-    this.t = {};
-    for (const [k, v] of Object.entries(TIMES)) this.t[k] = v[this.level];
     this.r = new Uint32Array(8);
     this.s = new Uint16Array(6);
     this.base = new Uint32Array(6);
@@ -79,6 +76,14 @@ export class Cpu {
     this.pic = null; // the machine's interrupt controller: ack() gives the vector
     this.romStart = 0x100000; // writes from here to 1 MB are ignored (the machine's ROM)
     this.reset();
+  }
+
+  // the 286, 386 or 486 (then reset()): its instructions and their times
+  setModel(model) {
+    this.model = model;
+    this.level = model === '286' ? 0 : model === '386' ? 1 : 2;
+    this.is386 = this.level >= 1;
+    for (const [k, v] of Object.entries(TIMES)) this.t[k] = v[this.level];
   }
 
   reset() {

@@ -306,7 +306,7 @@ export class PCEmu {
   // a machine made afresh with the program in, as just switched on
   boot() {
     this.saveDisk();
-    const m = new PC({ cpu: this.cpuChoice, video: this.cardChoice, mhz: this.mhz, sampleRate: this.audio.sampleRate, adlib: this.opts.adlib, joysticks: this.sticks });
+    const m = this.freshMachine({ cpu: this.cpuChoice, video: this.cardChoice, mhz: this.mhz });
     // the new machine is emu.machine before the program goes in, so a host that wraps
     // PC.prototype.loadExe (a debugger putting in its traps) finds it there
     this.machine = m;
@@ -335,6 +335,19 @@ export class PCEmu {
     this.redraw();
     this.emit('boot', m);
     return true;
+  }
+
+  // the PC as just switched on: the one there is, set up again (a new PC object would run
+  // about a third slower, its code compiled by the browser for the first one's objects)
+  freshMachine({ cpu, video, mhz }) {
+    const m = this.machine;
+    if (m && m.sound.sampleRate === this.audio.sampleRate && typeof m.configure === 'function') {
+      m.onExit = m.onConsole = m.onFileWrite = null;
+      m.configure({ cpu, video, mhz });
+      m.joystick.sticks = this.sticks;
+      return m;
+    }
+    return new PC({ cpu, video, mhz, sampleRate: this.audio.sampleRate, adlib: this.opts.adlib, joysticks: this.sticks });
   }
 
   reset() {
@@ -523,8 +536,9 @@ export class PCEmu {
 
   restoreState(state) {
     this.saveDisk();
-    const m = new PC({ cpu: state.model, video: state.card, mhz: state.mhz, sampleRate: this.audio.sampleRate, adlib: this.opts.adlib, joysticks: this.sticks });
-    m.loadState(state);
+    const m = this.freshMachine({ cpu: state.model, video: state.card, mhz: state.mhz });
+    // (a state that won't go in: the program started again, not left half-loaded)
+    try { m.loadState(state); } catch (e) { this.boot(); throw e; }
     this.machine = m;
     m.onFileWrite = (name) => this.diskDirty.add(name);
     this.input.setMachine(m);
