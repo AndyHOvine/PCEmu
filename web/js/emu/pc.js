@@ -156,8 +156,10 @@ export class PC {
     if (n === 0) this.scheduleIrq0();
   }
 
-  scheduleIrq0() {
-    const tick = this.pit.nextIrq(this.ticks);
+  // after: the timer tick to look beyond (the one that just fired, or now)
+  scheduleIrq0(after = this.ticks) {
+    const tick = this.pit.nextIrq(after);
+    this.irq0Tick = tick;
     this.nextIrq0 = tick === Infinity ? Infinity : tick * this.hz / PIT_HZ;
   }
 
@@ -244,7 +246,7 @@ export class PC {
         this.pic.raise(0);
         const c0 = this.pit.ch[0];
         if (c0.mode === 0 || c0.mode === 4) c0.fired = true;
-        this.scheduleIrq0();
+        this.scheduleIrq0(this.irq0Tick + 0.5);
       }
       if (this.video.frameCompleted === 2) break;
     }
@@ -299,6 +301,7 @@ export class PC {
     if (this.exited) return;
     this.exited = true;
     this.exitCode = code & 0xff;
+    this.exitTime = this.time; // when it happened (runFrame goes on to the end of the frame)
     this.cpu.halted = true;
     this.cpu.flags &= ~FLAGS.IF;
     if (this.onExit) this.onExit(this.exitCode);

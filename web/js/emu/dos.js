@@ -152,7 +152,7 @@ export class Dos {
     // the environment
     const env = `PATH=C:\\\0COMSPEC=C:\\COMMAND.COM\0PROMPT=$P$G\0\0`;
     const envBytes = [...env].map((ch) => ch.charCodeAt(0)).concat([1, 0], [...`C:\\${progName}\0`].map((ch) => ch.charCodeAt(0)));
-    const envSeg = this.alloc(Math.ceil(envBytes.length / 16) + 1, 0);
+    const envSeg = this.alloc(Math.ceil(envBytes.length / 16) + 1, 8); // owned by DOS until the PSP is known
     m.mem.set(envBytes, envSeg << 4);
     // the program's memory
     let need, max, image, hdr;

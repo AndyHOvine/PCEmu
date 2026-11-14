@@ -110,9 +110,9 @@ export class Video {
     let off = this.offset(a);
     if (off < 0) return 0xff;
     const P = this.planes, l = this.latch;
-    if (this.seq[4] & 8) { // chain 4
+    if (this.seq[4] & 8) { // chain 4: plane off & 3, and bits 14-15 into the plane address's 0-1
       off &= 0xffff;
-      const b = off & 0xfffc;
+      const b = (off & 0xfffc) | ((off >> 14) & 3);
       l[0] = P[b]; l[1] = P[0x10000 | b]; l[2] = P[0x20000 | b]; l[3] = P[0x30000 | b];
       return l[off & 3];
     }
@@ -137,10 +137,10 @@ export class Video {
     if (off < 0) return;
     const P = this.planes;
     let planes = this.seq[2] & 0xf;
-    if (this.seq[4] & 8) { // chain 4: the address's low bits choose the plane
+    if (this.seq[4] & 8) { // chain 4: the address's low bits choose the plane (as memRead)
       off &= 0xffff;
       const p = off & 3;
-      if (planes & (1 << p)) P[(p << 16) | (off & 0xfffc)] = v;
+      if (planes & (1 << p)) P[(p << 16) | (off & 0xfffc) | ((off >> 14) & 3)] = v;
       return;
     }
     if (!(this.seq[4] & 4)) { // odd/even: even addresses to planes 0 and 2, odd to 1 and 3
