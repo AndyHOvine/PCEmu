@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PCEmu</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/pcemu.css">
+  <style>
+    html, body { margin: 0; height: 100%; background: #0b0b0c; }
+    #pcemu { position: fixed; inset: 0; }
+    noscript { color: #ddd; font: 16px system-ui, sans-serif; display: block; padding: 2em; }
+  </style>
+</head>
+<body>
+  <div id="pcemu"></div>
+  <noscript>This PC emulator needs JavaScript.</noscript>
+  <script type="module">
+    import { PCEmu } from './js/pcemu.js';
+    import config from './config.js';
+
+    PCEmu.create(document.getElementById('pcemu'), config).then((pc) => {
+      window.pcemu = pc;
+    }).catch((e) => {
+      console.error(e);
+      document.getElementById('pcemu').textContent = 'Failed to start: ' + (e.message || e);
+    });
+  </script>
+</body>
+</html>

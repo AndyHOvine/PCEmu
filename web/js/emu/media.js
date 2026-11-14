@@ -28,7 +28,7 @@ export function detectType(name, bytes) {
 
 // a DOS name for a file: upper case, \ between folders
 export function dosName(name) {
-  return String(name).replace(/\//g, '\').replace(/^\+/, '').toUpperCase();
+  return String(name).replace(/\//g, '\\').replace(/^\\+/, '').toUpperCase();
 }
 
 export async function unzip(bytes) {
@@ -84,15 +84,15 @@ async function inflate(raw, crc, size) {
 // the files in a file (a ZIP's, with their folders, or itself), with their types
 export async function expand(name, bytes) {
   const type = detectType(name, bytes);
-  if (type !== 'zip') return [{ name: dosName(name.split(/[\/]/).pop()), type, data: bytes }];
+  if (type !== 'zip') return [{ name: dosName(name.split(/[\\/]/).pop()), type, data: bytes }];
   const out = [];
   for (const f of await unzip(bytes)) {
     const t = detectType(f.name, f.data);
     if (t !== 'zip') out.push({ name: dosName(f.path), type: t, data: f.data });
   }
   // a ZIP holding one folder: its contents at the top of C:
-  const tops = new Set(out.map((f) => f.name.split('\')[0]));
-  if (tops.size === 1 && out.every((f) => f.name.includes('\'))) for (const f of out) f.name = f.name.slice(f.name.indexOf('\') + 1);
+  const tops = new Set(out.map((f) => f.name.split('\\')[0]));
+  if (tops.size === 1 && out.every((f) => f.name.includes('\\'))) for (const f of out) f.name = f.name.slice(f.name.indexOf('\\') + 1);
   return out;
 }
 
@@ -102,11 +102,11 @@ export function pickProgram(files, want) {
   const names = files.map((f) => f.name);
   if (want) {
     const w = dosName(want);
-    const hit = names.find((n) => n === w || n.split('\').pop() === w);
+    const hit = names.find((n) => n === w || n.split('\\').pop() === w);
     if (hit) return hit;
   }
   const progs = files.filter((f) => f.type === 'exe' || f.type === 'com');
-  const top = progs.filter((f) => !f.name.includes('\'));
+  const top = progs.filter((f) => !f.name.includes('\\'));
   const list = top.length ? top : progs;
   if (!list.length) return null;
   return list.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'exe' ? -1 : 1))[0].name;

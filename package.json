@@ -1,6 +1,18 @@
 {
   "name": "pcemu",
   "version": "0.1.0",
+  "description": "IBM PC compatible running DOS programs, for the web browser",
   "private": true,
-  "type": "module"
+  "type": "module",
+  "scripts": {
+    "dev": "node tools/serve.mjs",
+    "build": "node tools/build.mjs",
+    "test": "node tools/test/run-all.mjs",
+    "test:quick": "node tools/test/run-all.mjs --quick",
+    "test:cpu": "node tools/test/cpu-tests.mjs",
+    "fetch-tests": "node tools/test/fetch-cpu-tests.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
 }

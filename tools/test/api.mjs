@@ -8,6 +8,7 @@
 
 import { PC, JOY } from '../../web/js/emu/pc.js';
 import { com, exe, assemble } from './asm.mjs';
+import { FONT8 } from '../../web/js/emu/font.js';
 
 let passed = 0, failed = 0;
 const check = (name, ok, detail = '') => {
@@ -454,6 +455,29 @@ for (const video of ['vga', 'cga', 'ega']) {
   const m = run(`mov ax, 12h / int 10h / mov ah, 0Ch / mov al, 14 / mov cx, 639 / mov dx, 479 / int 10h / mov ah, 0Dh / int 10h / mov [c], al / mov ah, 0 / int 16h / c: db 0`, { frames: 3 });
   check('mode 12h: 640 x 480, a BIOS pixel', m.video.width === 640 && m.video.height === 480 && px(m, 639, 479) === m.video.palette16()[14]);
   check('mode 12h: 60 Hz', Math.abs(1 / (m.video.timing.total * m.video.timing.lineSeconds) - 59.94) < 0.1);
+}
+
+{
+  // the 200-line modes decode palette values as RGBI (bit 4 intensity); 350-line as 64 colours
+  for (const video of ['ega', 'vga']) {
+    const m = run(`mov ax, 0Dh / int 10h / mov ah, 0 / int 16h`, { video, frames: 2 });
+    const pal = m.video.palette16();
+    const want = (rgb) => (0xff000000 | ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff)) >>> 0;
+    const bright = [0x555555, 0x5555ff, 0x55ff55, 0x55ffff, 0xff5555, 0xff55ff, 0xffff55, 0xffffff];
+    check(`mode 0Dh on ${video}: colours 8-15 are the bright eight`, [8, 9, 10, 11, 12, 13, 14, 15].every((i, k) => pal[i] === want(bright[k])), [...pal.slice(8)].map((c) => hex(c, 8)).join(' '));
+    check(`mode 0Dh on ${video}: colour 6 is brown`, pal[6] === want(0xaa5500), hex(pal[6], 8));
+  }
+  const e = run(`mov ax, 10h / int 10h / mov ax, 1000h / mov bx, 1001h / int 10h / mov ah, 0 / int 16h`, { video: 'ega', frames: 2 });
+  check('mode 10h on ega: the 64 colours (10h is dark green)', e.video.palette16()[1] === 0xff005500, hex(e.video.palette16()[1], 8));
+  const c4 = run(`mov ax, 4 / int 10h / mov ah, 0 / int 16h`, { video: 'ega', frames: 2 });
+  check('mode 4 on ega: the BIOS palette 1 bright (cyan, magenta, white)', [1, 2, 3].map((i) => c4.video.palette16()[i]).join() === [0x55ffff, 0xff55ff, 0xffffff].map((c) => (0xff000000 | ((c & 0xff) << 16) | (c & 0xff00) | (c >> 16)) >>> 0).join());
+  // the ROM font at F000:FA6E (characters 0-127), INT 1Fh at characters 128-255
+  const f = run(`mov ah, 0 / int 16h`, { frames: 1 });
+  let same = true;
+  for (let i = 0; i < 1024; i++) if (f.peek(0xf000, 0xfa6e + i) !== FONT8[i]) same = false;
+  check('the 8 x 8 font at F000:FA6E', same && f.peek(0xf000, 0xfa6e + 65 * 8 + 1) !== 0);
+  const v1f = f.peekWord(0, 0x1f * 4), s1f = f.peekWord(0, 0x1f * 4 + 2);
+  check('INT 1Fh points at characters 128-255', f.peek(s1f, v1f + 8) === FONT8[1032] && f.peek(s1f, v1f + 0x50 * 8 + 2) === FONT8[0xd0 * 8 + 2]);
 }
 
 // ---------------------------------------------------------------- the AdLib

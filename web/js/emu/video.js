@@ -42,6 +42,11 @@ const rgba = (rgb) => (0xff000000 | ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rg
 const EGA_RGBA = Uint32Array.from({ length: 64 }, (_, i) => rgba(egaColour(i)));
 const CGA_RGBA = Uint32Array.from(CGA_COLOURS, rgba);
 
+// a 6-bit palette value as a 200-line (CGA-type) monitor sees it: RGBI, bit 4 the intensity,
+// bits 3 and 5 not connected (the CGA's colour number, with its brown)
+export const rgbiColour = (c) => CGA_COLOURS[(c & 7) | ((c >> 1) & 8)];
+const RGBI_RGBA = Uint32Array.from({ length: 64 }, (_, i) => rgba(rgbiColour(i)));
+
 export class Video {
   constructor(m, card = 'vga') {
     this.m = m;
@@ -70,6 +75,7 @@ export class Video {
     this.acIndex = 0x20; this.acFlip = false;
     this.latch = new Uint8Array(4);
     this.cgaMode = 0x29; this.cgaColour = 0x30;
+    this.rgbi = false; // the EGA on a 200-line monitor: palette values as RGBI (set with the mode)
     this.width = 320; this.height = 200;
     this.fb = new Uint32Array(320 * 200);
     // the frame being drawn
@@ -426,7 +432,7 @@ export class Video {
     if (mode256) {
       pan = (pan >> 1) & 3;
       const dac = this.dacRgba, mask = this.pelMask;
-      if (this.isEga) for (let i = 0; i < w; i++) fb[base + i] = EGA_RGBA[idx[i + pan] & 0x3f];
+      if (this.isEga) for (let i = 0; i < w; i++) fb[base + i] = (this.rgbi ? RGBI_RGBA : EGA_RGBA)[idx[i + pan] & 0x3f];
       else for (let i = 0; i < w; i++) fb[base + i] = dac[idx[i + pan] & mask];
     } else {
       const pal = this.palette16();
@@ -440,7 +446,7 @@ export class Video {
     const enable = ac[0x12] & 15;
     for (let v = 0; v < 16; v++) {
       let c = ac[v & enable] & 0x3f;
-      if (this.isEga) { out[v] = EGA_RGBA[c]; continue; }
+      if (this.isEga) { out[v] = (this.rgbi ? RGBI_RGBA : EGA_RGBA)[c]; continue; }
       if (ac[0x10] & 0x80) c = (c & 0x0f) | ((ac[0x14] & 3) << 4);
       c |= (ac[0x14] & 0x0c) << 4;
       out[v] = this.dacRgba[c & this.pelMask];
@@ -534,7 +540,7 @@ export class Video {
   saveState() {
     const s = {};
     for (const k of ['seq', 'gc', 'ac', 'crtc', 'dac', 'latch']) s[k] = this[k].slice();
-    for (const k of ['misc', 'dacWrite', 'dacRead', 'dacComp', 'dacState', 'pelMask', 'seqIndex', 'gcIndex', 'crtcIndex', 'acIndex', 'acFlip', 'cgaMode', 'cgaColour', 'line', 'lineStart', 'latchedStart', 'frames', 'rowMA', 'rowScan', 'sub', 'split']) s[k] = this[k];
+    for (const k of ['misc', 'dacWrite', 'dacRead', 'dacComp', 'dacState', 'pelMask', 'seqIndex', 'gcIndex', 'crtcIndex', 'acIndex', 'acFlip', 'cgaMode', 'cgaColour', 'rgbi', 'line', 'lineStart', 'latchedStart', 'frames', 'rowMA', 'rowScan', 'sub', 'split']) s[k] = this[k];
     s.planes = this.planes.slice();
     s.cgaMem = this.cgaMem.slice();
     return s;
@@ -542,7 +548,7 @@ export class Video {
 
   loadState(s) {
     for (const k of ['seq', 'gc', 'ac', 'crtc', 'dac', 'latch', 'planes', 'cgaMem']) this[k].set(s[k]);
-    for (const k of ['misc', 'dacWrite', 'dacRead', 'dacComp', 'dacState', 'pelMask', 'seqIndex', 'gcIndex', 'crtcIndex', 'acIndex', 'acFlip', 'cgaMode', 'cgaColour', 'line', 'lineStart', 'latchedStart', 'frames', 'rowMA', 'rowScan', 'sub', 'split']) this[k] = s[k];
+    for (const k of ['misc', 'dacWrite', 'dacRead', 'dacComp', 'dacState', 'pelMask', 'seqIndex', 'gcIndex', 'crtcIndex', 'acIndex', 'acFlip', 'cgaMode', 'cgaColour', 'rgbi', 'line', 'lineStart', 'latchedStart', 'frames', 'rowMA', 'rowScan', 'sub', 'split']) this[k] = s[k];
     for (let i = 0; i < 256; i++) this.updateDac(i);
     const line = this.line;
     this.line = 0;

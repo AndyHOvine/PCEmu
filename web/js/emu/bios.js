@@ -18,7 +18,7 @@
 
 import { FONT8, FONT14, FONT16 } from './font.js';
 import { biosKey, KF } from './keys.js';
-import { egaColour } from './video.js';
+import { egaColour, rgbiColour } from './video.js';
 
 export const ROM = 0xf000;
 const STUBS = 0x1000; // F000:1000 on: the interrupt stubs
@@ -104,6 +104,11 @@ export function defaultPalette256() {
 
 // the CGA's colour k as the EGA's 6-bit code
 const cgaToEga = (k) => (k === 6 ? 0x14 : (k & 7) | (k & 8 ? 0x38 : 0));
+// ... and as the RGBI code of the 200-line modes (bit 4 the intensity)
+const cgaToRgbi = (k) => (k & 7) | ((k & 8) << 1);
+// the 200-line modes, where the EGA drives a CGA-type monitor and the VGA's BIOS loads a
+// CGA-type DAC table: palette values are RGBI
+const RGBI_MODES = [0x04, 0x05, 0x06, 0x0d, 0x0e];
 
 // the default graphics mouse cursor: an arrow (screen mask, cursor mask), 16 rows
 const ARROW_SCREEN = [0x3fff, 0x1fff, 0x0fff, 0x07ff, 0x03ff, 0x01ff, 0x00ff, 0x007f, 0x003f, 0x001f, 0x01ff, 0x10ff, 0x30ff, 0xf87f, 0xf87f, 0xfc3f];
@@ -202,6 +207,7 @@ export class Bios {
     mem.set(FONT14, (ROM << 4) + FONTS[14]);
     mem.set(FONT16, (ROM << 4) + FONTS[16]);
     this.setVector(0x1f, ROM, FONTS[8] + 1024);
+    mem.set(FONT8.subarray(0, 1024), (ROM << 4) + 0xfa6e); // F000:FA6E: characters 0-127, as on every PC
     this.setVector(0x43, ROM, FONTS[8]);
     // the configuration table, the model byte, the date, the reset vector
     mem.set([8, 0, 0xfc, 0x00, 0x01, 0x74, 0x40, 0x00, 0x00, 0x00], (ROM << 4) + CONFIG);
@@ -440,6 +446,7 @@ export class Bios {
       for (let i = 0; i < 21; i++) v.ac[i] = regs.ac[i];
       v.acIndex = 0x20;
       v.acFlip = false;
+      v.rgbi = RGBI_MODES.includes(mode);
       v.pelMask = 0xff;
       // the DAC: the EGA's 64 colours, or the 256 of mode 13h
       if (!ega && !(this.r8(0x489) & 8)) {
@@ -448,7 +455,8 @@ export class Bios {
         } else if (info.mono) {
           for (let i = 0; i < 64; i++) { const g = [0, 0x2a, 0x2a, 0x3f][((i >> 3) & 1) | ((i >> 3) & 2) | ((i & 0x10) ? 2 : 0) & 3]; v.setDac(i, g, g, g); }
         } else {
-          for (let i = 0; i < 64; i++) { const c = egaColour(i); v.setDac(i, (c >> 18) & 0x3f, (c >> 10) & 0x3f, (c >> 2) & 0x3f); }
+          const colour = RGBI_MODES.includes(mode) ? rgbiColour : egaColour;
+          for (let i = 0; i < 64; i++) { const c = colour(i); v.setDac(i, (c >> 18) & 0x3f, (c >> 10) & 0x3f, (c >> 2) & 0x3f); }
         }
       }
       if (!noClear) {
@@ -710,12 +718,13 @@ export class Bios {
     this.w8(0x466, sel);
     if (m.card === 'cga') { v.cgaColour = sel; return; }
     const info = this.info;
-    const bg = cgaToEga(sel & 15);
+    const code = v.rgbi ? cgaToRgbi : cgaToEga;
+    const bg = code(sel & 15);
     if (info.kind === 'cga4') {
       const hi = sel & 0x10 ? 8 : 0;
       const set = sel & 0x20 ? [3, 5, 7] : [2, 4, 6];
       v.ac[0] = bg;
-      for (let i = 0; i < 3; i++) v.ac[i + 1] = cgaToEga(set[i] | hi);
+      for (let i = 0; i < 3; i++) v.ac[i + 1] = code(set[i] | hi);
       v.ac[0x11] = bg;
     } else if (info.kind === 'text' || bh === 0) {
       v.ac[0x11] = bg;

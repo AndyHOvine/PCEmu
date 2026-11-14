@@ -1,0 +1,4 @@
+node_modules/
+dist/
+tools/test/downloads/
+tools/test/out/

@@ -164,8 +164,8 @@ export class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(this.u.u_frame, 0);
     gl.uniform2f(this.u.u_size, fw, fh);
-    // the monitor's lines: the frame's rows, doubled for 200-row frames shown on 400 lines
-    const lines = fh <= 240 ? fh : fh;
+    // the monitor's lines: the frame's rows
+    const lines = fh;
     gl.uniform1f(this.u.u_lines, lines);
     // scanlines only show when each line is at least 3 screen pixels high
     gl.uniform1f(this.u.u_scan, vp.h / lines >= 2.5 ? this.scanlines : 0);
