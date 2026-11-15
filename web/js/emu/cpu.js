@@ -28,6 +28,11 @@ const MASK = [0xff, 0xffff, 0xffffffff];
 const SIGN = [0x80, 0x8000, 0x80000000];
 const SIZE = [1, 2, 4];
 
+// the prefix bytes: the 286's, and the 386's and 486's (with FS, GS and the two sizes)
+const PREFIX_286 = new Uint8Array(256), PREFIX_386 = new Uint8Array(256);
+for (const b of [0x26, 0x2e, 0x36, 0x3e, 0xf0, 0xf2, 0xf3]) PREFIX_286[b] = PREFIX_386[b] = 1;
+for (const b of [0x64, 0x65, 0x66, 0x67]) PREFIX_386[b] = 1;
+
 const PARITY = new Uint8Array(256);
 for (let i = 0; i < 256; i++) {
   let b = i, n = 0;
@@ -84,6 +89,7 @@ export class Cpu {
     this.level = model === '286' ? 0 : model === '386' ? 1 : 2;
     this.is386 = this.level >= 1;
     this.maxLen = this.level === 0 ? 10 : 15; // an instruction's bytes at most
+    this.prefix = this.level === 0 ? PREFIX_286 : PREFIX_386;
     // fb's quick way ends here: the 286's IP wraps at FFFFh, so its last byte goes the slow way
     this.ipCap = this.level === 0 ? 0xffff : 0x10000;
     // (made in one go: an object filled a key at a time goes slow, into dictionary mode)
@@ -358,24 +364,53 @@ export class Cpu {
     return PARITY[r & 0xff] | ((sz === 2 ? r >>> 0 : r) === 0 ? ZF : 0) | (r & SIGN[sz] ? SF : 0);
   }
 
-  // ADD OR ADC SBB AND SUB XOR CMP. A 32-bit operand can come as int32 or uint32, and the
-  // result goes back as int32: V8 keeps an int32 without a box, where a uint32 of 2^31 or
-  // more passed or returned has to be put in one.
+  // ADD OR ADC SBB AND SUB XOR CMP. A 32-bit operand can come as int32 or uint32 (alu32
+  // does those), and the result goes back as int32: V8 keeps an int32 without a box, where a
+  // uint32 of 2^31 or more passed or returned has to be put in one.
   alu(op, a, b, sz) {
-    if (sz === 2) { a >>>= 0; b >>>= 0; }
+    if (sz === 2) return this.alu32(op, a | 0, b | 0);
     const m = MASK[sz], sb = SIGN[sz];
     let r, f = this.flags & ~ARITH;
     switch (op) {
-      case 0: r = a + b; if (r > m) f |= CF; r = sz === 2 ? r >>> 0 : r & m; if ((a ^ r) & (b ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break;
-      case 2: { const c = this.flags & CF; r = a + b + c; if (r > m) f |= CF; r = sz === 2 ? r >>> 0 : r & m; if ((a ^ r) & (b ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break; }
-      case 3: { const c = this.flags & CF; r = a - b - c; if (a < b + c) f |= CF; r = sz === 2 ? r >>> 0 : r & m; if ((a ^ b) & (a ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break; }
-      case 5: case 7: r = a - b; if (a < b) f |= CF; r = sz === 2 ? r >>> 0 : r & m; if ((a ^ b) & (a ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break;
-      case 1: r = a | b; if (sz === 2) r >>>= 0; break;
-      case 4: r = a & b; if (sz === 2) r >>>= 0; break;
-      default: r = a ^ b; if (sz === 2) r >>>= 0;
+      case 0: r = a + b; if (r > m) f |= CF; r &= m; if ((a ^ r) & (b ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break;
+      case 2: { const c = this.flags & CF; r = a + b + c; if (r > m) f |= CF; r &= m; if ((a ^ r) & (b ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break; }
+      case 3: { const c = this.flags & CF; r = a - b - c; if (a < b + c) f |= CF; r &= m; if ((a ^ b) & (a ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break; }
+      case 5: case 7: r = a - b; if (a < b) f |= CF; r &= m; if ((a ^ b) & (a ^ r) & sb) f |= OF; f |= (a ^ b ^ r) & AF; break;
+      case 1: r = a | b; break;
+      case 4: r = a & b; break;
+      default: r = a ^ b;
     }
-    this.flags = f | this.szp(r, sz);
-    return sz === 2 ? r | 0 : r;
+    this.flags = f | PARITY[r & 0xff] | (r === 0 ? ZF : 0) | (r & sb ? SF : 0);
+    return r;
+  }
+
+  // the same on int32s: the carries come from comparing unsigned (the sum is below an
+  // operand when it carried)
+  alu32(op, a, b) {
+    let r, f = this.flags & ~ARITH;
+    switch (op) {
+      case 0: r = (a + b) | 0; if (r >>> 0 < a >>> 0) f |= CF; if ((a ^ r) & (b ^ r) & 0x80000000) f |= OF; break;
+      case 2: {
+        const c = this.flags & CF;
+        r = (a + b + c) | 0;
+        if (c ? r >>> 0 <= a >>> 0 : r >>> 0 < a >>> 0) f |= CF;
+        if ((a ^ r) & (b ^ r) & 0x80000000) f |= OF;
+        break;
+      }
+      case 3: {
+        const c = this.flags & CF;
+        r = (a - b - c) | 0;
+        if (c ? a >>> 0 <= b >>> 0 : a >>> 0 < b >>> 0) f |= CF;
+        if ((a ^ b) & (a ^ r) & 0x80000000) f |= OF;
+        break;
+      }
+      case 5: case 7: r = (a - b) | 0; if (a >>> 0 < b >>> 0) f |= CF; if ((a ^ b) & (a ^ r) & 0x80000000) f |= OF; break;
+      case 1: r = a | b; this.flags = f | PARITY[r & 0xff] | (r === 0 ? ZF : 0) | (r < 0 ? SF : 0); return r;
+      case 4: r = a & b; this.flags = f | PARITY[r & 0xff] | (r === 0 ? ZF : 0) | (r < 0 ? SF : 0); return r;
+      default: r = a ^ b; this.flags = f | PARITY[r & 0xff] | (r === 0 ? ZF : 0) | (r < 0 ? SF : 0); return r;
+    }
+    this.flags = f | ((a ^ b ^ r) & AF) | PARITY[r & 0xff] | (r === 0 ? ZF : 0) | (r < 0 ? SF : 0);
+    return r;
   }
 
   inc(v, sz) {
@@ -533,40 +568,45 @@ export class Cpu {
   // that: a trap that skipped its instruction, say), and after a trap or a callback (which
   // can end the frame for a debugger, or change the machine).
   run(stop) {
-    while (this.cycles < stop && !this.halted) {
-      const c = this.cycles;
-      if (this.intr && !this.inhibit && (this.flags & IF)) {
-        const v = this.pic.ack();
-        if (v >= 0) {
-          this.interrupt(v);
+    let n = 0; // the instructions done, counted here and added up as run() leaves
+    try {
+      while (this.cycles < stop && !this.halted) {
+        const c = this.cycles;
+        if (this.intr && !this.inhibit && (this.flags & IF)) {
+          const v = this.pic.ack();
+          if (v >= 0) {
+            this.interrupt(v);
+            continue;
+          }
+        }
+        this.inhibit = false;
+        const tf = this.trapFlags;
+        if (tf !== null && !this.resume) {
+          const pc = (this.base[CS] + this.ip) & this.amask;
+          if (pc < tf.length && tf[pc] !== 0 && this.onTrap !== null) {
+            if (this.onTrap(pc)) return this.cycles === c;
+            // the instruction runs, then the loop is left (below)
+            this.left = true;
+          }
+        }
+        this.resume = false;
+        const trap = this.flags & TF;
+        try {
+          this.exec();
+        } catch (e) {
+          this.fault(e);
+          if (this.left) { this.left = false; return false; }
           continue;
         }
-      }
-      this.inhibit = false;
-      const tf = this.trapFlags;
-      if (tf !== null && !this.resume) {
-        const pc = (this.base[CS] + this.ip) & this.amask;
-        if (pc < tf.length && tf[pc] !== 0 && this.onTrap !== null) {
-          if (this.onTrap(pc)) return this.cycles === c;
-          // the instruction runs, then the loop is left (below)
-          this.left = true;
-        }
-      }
-      this.resume = false;
-      const trap = this.flags & TF;
-      try {
-        this.exec();
-      } catch (e) {
-        this.fault(e);
+        n++;
+        if (trap && !this.resume) this.interrupt(1);
+        if (this.cycles === c) return true;
         if (this.left) { this.left = false; return false; }
-        continue;
       }
-      this.instructions++;
-      if (trap && !this.resume) this.interrupt(1);
-      if (this.cycles === c) return true;
-      if (this.left) { this.left = false; return false; }
+      return false;
+    } finally {
+      this.instructions += n;
     }
-    return false;
   }
 
   // the instruction exec() was running faulted (anything else thrown goes on up): it is
@@ -591,22 +631,23 @@ export class Cpu {
     const end = ip0 + this.maxLen;
     this.ipEnd = end < this.ipCap ? end : this.ipCap;
 
-    let os = 0, as = 0, op, lock = false;
-    for (;;) {
-      op = this.fb();
+    let os = 0, as = 0, op = this.fb(), lock = false;
+    // the prefixes (most instructions have none, and prefix[] says so at once)
+    const prefix = this.prefix;
+    while (prefix[op] !== 0) {
       switch (op) {
-        case 0x26: this.seg = ES; continue;
-        case 0x2e: this.seg = CS; continue;
-        case 0x36: this.seg = SS; continue;
-        case 0x3e: this.seg = DS; continue;
-        case 0xf0: lock = true; continue;
-        case 0xf2: case 0xf3: this.rep = op; continue;
-        case 0x64: if (this.level) { this.seg = FS; continue; } break;
-        case 0x65: if (this.level) { this.seg = GS; continue; } break;
-        case 0x66: if (this.level) { os = 1; continue; } break;
-        case 0x67: if (this.level) { as = 1; continue; } break;
+        case 0x26: this.seg = ES; break;
+        case 0x2e: this.seg = CS; break;
+        case 0x36: this.seg = SS; break;
+        case 0x3e: this.seg = DS; break;
+        case 0x64: this.seg = FS; break;
+        case 0x65: this.seg = GS; break;
+        case 0x66: os = 1; break;
+        case 0x67: as = 1; break;
+        case 0xf0: lock = true; break;
+        default: this.rep = op; // F2h, F3h
       }
-      break;
+      op = this.fb();
     }
     this.os = os;
     this.as = as;
@@ -626,12 +667,12 @@ export class Cpu {
           // (registers and memory each their own way, without getE and setE)
           if (this.mod === 3) {
             const d = this.rm;
-            if (sz === 2) { res = this.alu(kind, r[d] | 0, r[this.reg] | 0, 2); if (kind !== 7) r[d] = res; }
+            if (sz === 2) { res = this.alu32(kind, r[d] | 0, r[this.reg] | 0); if (kind !== 7) r[d] = res; }
             else { res = this.alu(kind, this.getR(sz, d), this.getR(sz, this.reg), sz); if (kind !== 7) this.setR(sz, d, res); }
             this.cycles += t.rr;
             return;
           }
-          res = sz === 2 ? this.alu(kind, this.rd32i(this.eseg, this.eoff), r[this.reg] | 0, 2) : this.alu(kind, this.rdm(sz, this.eseg, this.eoff), this.getR(sz, this.reg), sz);
+          res = sz === 2 ? this.alu32(kind, this.rd32i(this.eseg, this.eoff), r[this.reg] | 0) : this.alu(kind, this.rdm(sz, this.eseg, this.eoff), this.getR(sz, this.reg), sz);
           if (kind !== 7) this.wrm(sz, this.eseg, this.eoff, res);
           this.cycles += t.mr;
           return;
@@ -639,12 +680,12 @@ export class Cpu {
           sz = form === 2 ? 0 : osz;
           this.modrm();
           if (this.mod === 3) {
-            if (sz === 2) { res = this.alu(kind, r[this.reg] | 0, r[this.rm] | 0, 2); if (kind !== 7) r[this.reg] = res; }
+            if (sz === 2) { res = this.alu32(kind, r[this.reg] | 0, r[this.rm] | 0); if (kind !== 7) r[this.reg] = res; }
             else { res = this.alu(kind, this.getR(sz, this.reg), this.getR(sz, this.rm), sz); if (kind !== 7) this.setR(sz, this.reg, res); }
             this.cycles += t.rr;
             return;
           }
-          res = sz === 2 ? this.alu(kind, r[this.reg] | 0, this.rd32i(this.eseg, this.eoff), 2) : this.alu(kind, this.getR(sz, this.reg), this.rdm(sz, this.eseg, this.eoff), sz);
+          res = sz === 2 ? this.alu32(kind, r[this.reg] | 0, this.rd32i(this.eseg, this.eoff)) : this.alu(kind, this.getR(sz, this.reg), this.rdm(sz, this.eseg, this.eoff), sz);
           if (kind !== 7) this.setR(sz, this.reg, res);
           this.cycles += t.rm;
           return;
