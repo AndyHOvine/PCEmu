@@ -106,6 +106,8 @@ export class Cpu {
     this.instructions = 0;
     this.resume = false;
     this.faultKeepsRegs = false;
+    this.left = false; // run() leaves after this instruction (a trap was asked)
+    this.ip0 = 0; this.ipEnd = 0; this.maxLen = 15; // the instruction's start, and fb's quick end
   }
 
   // ---------------------------------------------------------------- registers by name
@@ -186,37 +188,66 @@ export class Cpu {
     if (off > 0x10000 - n) throw new CpuFault(s === SS && this.level ? 12 : 13);
   }
 
-  rd8(s, off) { if (off > 0xffff) this.check(s, off, 1); return this.rb(this.base[s] + off); }
+  // (each has a quick way for the usual case: every byte in the RAM below A0000h, where the
+  // A20 mask changes nothing; the rest goes byte by byte through rb and wb)
+  rd8(s, off) {
+    if (off > 0xffff) this.check(s, off, 1);
+    const a = this.base[s] + off;
+    return a < 0xa0000 ? this.mem[a] : this.rb(a);
+  }
   rd16(s, off) {
     if (off > 0xfffe) this.check(s, off, 2);
     const a = this.base[s] + off;
+    if (a < 0x9ffff) { const m = this.mem; return m[a] | (m[a + 1] << 8); }
     return this.rb(a) | (this.rb(a + 1) << 8);
   }
   rd32(s, off) {
     if (off > 0xfffc) this.check(s, off, 4);
     const a = this.base[s] + off;
+    if (a < 0x9fffd) { const m = this.mem; return (m[a] | (m[a + 1] << 8) | (m[a + 2] << 16) | (m[a + 3] << 24)) >>> 0; }
     return (this.rb(a) | (this.rb(a + 1) << 8) | (this.rb(a + 2) << 16) | (this.rb(a + 3) << 24)) >>> 0;
   }
-  wr8(s, off, v) { if (off > 0xffff) this.check(s, off, 1); this.wb(this.base[s] + off, v & 0xff); }
+  wr8(s, off, v) {
+    if (off > 0xffff) this.check(s, off, 1);
+    const a = this.base[s] + off;
+    if (a < 0xa0000) this.mem[a] = v; else this.wb(a, v & 0xff);
+  }
   wr16(s, off, v) {
     if (off > 0xfffe) this.check(s, off, 2);
     const a = this.base[s] + off;
+    if (a < 0x9ffff) { const m = this.mem; m[a] = v; m[a + 1] = v >> 8; return; }
     this.wb(a, v & 0xff); this.wb(a + 1, (v >> 8) & 0xff);
   }
   wr32(s, off, v) {
     if (off > 0xfffc) this.check(s, off, 4);
     const a = this.base[s] + off;
+    if (a < 0x9fffd) { const m = this.mem; m[a] = v; m[a + 1] = v >> 8; m[a + 2] = v >> 16; m[a + 3] = v >>> 24; return; }
     this.wb(a, v & 0xff); this.wb(a + 1, (v >> 8) & 0xff); this.wb(a + 2, (v >> 16) & 0xff); this.wb(a + 3, (v >>> 24) & 0xff);
   }
   rdm(sz, s, off) { return sz === 0 ? this.rd8(s, off) : sz === 1 ? this.rd16(s, off) : this.rd32(s, off); }
   wrm(sz, s, off, v) { if (sz === 0) this.wr8(s, off, v); else if (sz === 1) this.wr16(s, off, v); else this.wr32(s, off, v); }
 
-  // instruction bytes
+  // instruction bytes. exec() sets ipEnd: below it, IP is in the segment and the instruction
+  // not too long yet, so only the byte need be read.
   fb() {
+    const ip = this.ip;
+    if (ip < this.ipEnd) {
+      const a = this.base[CS] + ip;
+      this.ip = ip + 1;
+      return a < 0xa0000 ? this.mem[a] : this.rb(a);
+    }
+    return this.fbSlow();
+  }
+
+  // a byte at the end of the segment, or past the most an instruction can have (10 bytes on
+  // the 286, 15 on the 386 and 486)
+  fbSlow() {
     if (this.ip > 0xffff) { if (this.level) throw new CpuFault(13); this.ip &= 0xffff; }
+    const len = ((this.ip - this.ip0) & 0xffff) + 1; // this one included
+    this.ipEnd = 0; // (the 286's IP can wrap to 0: its next bytes come this way too)
     const v = this.rb(this.base[CS] + this.ip);
     this.ip = this.level ? this.ip + 1 : (this.ip + 1) & 0xffff;
-    if (++this.len > this.maxLen) throw new CpuFault(13);
+    if (len > this.maxLen) throw new CpuFault(13);
     return v;
   }
   fw() { const lo = this.fb(); return lo | (this.fb() << 8); }
@@ -490,12 +521,64 @@ export class Cpu {
     if (trap && !this.resume) this.interrupt(1);
   }
 
+  // steps (as step() does them) until the cycles reach `stop` or the CPU halts, in one loop
+  // for speed. It also stops straight after a step that took no time (true is returned for
+  // that: a trap that skipped its instruction, say), and after a trap or a callback (which
+  // can end the frame for a debugger, or change the machine).
+  run(stop) {
+    let ip0 = 0, sp0 = 0;
+    for (;;) {
+      try {
+        while (this.cycles < stop && !this.halted) {
+          const c = this.cycles;
+          if (this.intr && !this.inhibit && (this.flags & IF)) {
+            const v = this.pic.ack();
+            if (v >= 0) {
+              this.interrupt(v);
+              continue;
+            }
+          }
+          this.inhibit = false;
+          const tf = this.trapFlags;
+          if (tf !== null && !this.resume) {
+            const pc = (this.base[CS] + this.ip) & this.amask;
+            if (pc < tf.length && tf[pc] !== 0 && this.onTrap !== null) {
+              if (this.onTrap(pc)) return this.cycles === c;
+              // the instruction runs, then the loop is left (below)
+              this.left = true;
+            }
+          }
+          this.resume = false;
+          ip0 = this.ip; sp0 = this.r[ESP];
+          const trap = this.flags & TF;
+          this.exec();
+          this.instructions++;
+          if (trap && !this.resume) this.interrupt(1);
+          if (this.cycles === c) return true;
+          if (this.left) { this.left = false; return false; }
+        }
+        return false;
+      } catch (e) {
+        if (!(e instanceof CpuFault)) { this.left = false; throw e; }
+        this.ip = ip0;
+        if (!this.faultKeepsRegs) this.r[ESP] = sp0;
+        this.faultKeepsRegs = false;
+        this.halted = false;
+        this.resume = false;
+        this.interrupt(e.n);
+        if (this.left) { this.left = false; return false; }
+      }
+    }
+  }
+
   exec() {
-    this.ip0 = this.ip;
+    const ip0 = this.ip;
+    this.ip0 = ip0;
     this.seg = -1;
     this.rep = 0;
-    this.len = 0;
     this.maxLen = this.level === 0 ? 10 : 15;
+    // the quick fetch's end (fb): the 286's IP wraps at FFFFh, so its last byte goes the slow way
+    this.ipEnd = Math.min(ip0 + this.maxLen, this.level === 0 ? 0xffff : 0x10000);
     let os = 0, as = 0, op, lock = false;
     for (;;) {
       op = this.fb();

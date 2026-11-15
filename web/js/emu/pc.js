@@ -241,9 +241,8 @@ export class PC {
       const stop = Math.min(end, this.nextIrq0);
       if (this.exited) cpu.cycles = stop;
       while (cpu.cycles < stop && !cpu.halted) {
-        const c = cpu.cycles;
-        cpu.step();
-        if (cpu.cycles === c) {
+        // (run() comes back early after a step that took no time, and after a trap)
+        if (cpu.run(stop)) {
           // a trap that keeps skipping its instruction uses no time
           if (++stuck > 1000) { cpu.cycles = end; break; }
         }
