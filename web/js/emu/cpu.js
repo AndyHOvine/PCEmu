@@ -210,11 +210,13 @@ export class Cpu {
     if (a < 0x9ffff) { const m = this.mem; return m[a] | (m[a + 1] << 8); }
     return this.rb(a) | (this.rb(a + 1) << 8);
   }
-  rd32(s, off) {
+  rd32(s, off) { return this.rd32i(s, off) >>> 0; }
+  // the same as an int32, for where that will do (it needs no box: see alu)
+  rd32i(s, off) {
     if (off > 0xfffc) this.check(s, off, 4);
     const a = this.base[s] + off;
-    if (a < 0x9fffd) { const m = this.mem; return (m[a] | (m[a + 1] << 8) | (m[a + 2] << 16) | (m[a + 3] << 24)) >>> 0; }
-    return (this.rb(a) | (this.rb(a + 1) << 8) | (this.rb(a + 2) << 16) | (this.rb(a + 3) << 24)) >>> 0;
+    if (a < 0x9fffd) { const m = this.mem; return m[a] | (m[a + 1] << 8) | (m[a + 2] << 16) | (m[a + 3] << 24); }
+    return this.rb(a) | (this.rb(a + 1) << 8) | (this.rb(a + 2) << 16) | (this.rb(a + 3) << 24);
   }
   wr8(s, off, v) {
     if (off > 0xffff) this.check(s, off, 1);
@@ -356,8 +358,11 @@ export class Cpu {
     return PARITY[r & 0xff] | ((sz === 2 ? r >>> 0 : r) === 0 ? ZF : 0) | (r & SIGN[sz] ? SF : 0);
   }
 
-  // ADD OR ADC SBB AND SUB XOR CMP
+  // ADD OR ADC SBB AND SUB XOR CMP. A 32-bit operand can come as int32 or uint32, and the
+  // result goes back as int32: V8 keeps an int32 without a box, where a uint32 of 2^31 or
+  // more passed or returned has to be put in one.
   alu(op, a, b, sz) {
+    if (sz === 2) { a >>>= 0; b >>>= 0; }
     const m = MASK[sz], sb = SIGN[sz];
     let r, f = this.flags & ~ARITH;
     switch (op) {
@@ -370,7 +375,7 @@ export class Cpu {
       default: r = a ^ b; if (sz === 2) r >>>= 0;
     }
     this.flags = f | this.szp(r, sz);
-    return r;
+    return sz === 2 ? r | 0 : r;
   }
 
   inc(v, sz) {
@@ -618,19 +623,30 @@ export class Cpu {
         case 0: case 1:
           sz = form === 0 ? 0 : osz;
           this.modrm();
-          if (sz === 2 && this.mod === 3) { const d = this.rm; res = this.alu(kind, r[d], r[this.reg], 2); if (kind !== 7) r[d] = res; this.cycles += t.rr; return; }
-          a = this.getE(sz); b = this.getR(sz, this.reg);
-          res = this.alu(kind, a, b, sz);
-          if (kind !== 7) this.setE(sz, res);
-          this.cycles += this.mod === 3 ? t.rr : t.mr;
+          // (registers and memory each their own way, without getE and setE)
+          if (this.mod === 3) {
+            const d = this.rm;
+            if (sz === 2) { res = this.alu(kind, r[d] | 0, r[this.reg] | 0, 2); if (kind !== 7) r[d] = res; }
+            else { res = this.alu(kind, this.getR(sz, d), this.getR(sz, this.reg), sz); if (kind !== 7) this.setR(sz, d, res); }
+            this.cycles += t.rr;
+            return;
+          }
+          res = sz === 2 ? this.alu(kind, this.rd32i(this.eseg, this.eoff), r[this.reg] | 0, 2) : this.alu(kind, this.rdm(sz, this.eseg, this.eoff), this.getR(sz, this.reg), sz);
+          if (kind !== 7) this.wrm(sz, this.eseg, this.eoff, res);
+          this.cycles += t.mr;
           return;
         case 2: case 3:
           sz = form === 2 ? 0 : osz;
           this.modrm();
-          a = this.getR(sz, this.reg); b = this.getE(sz);
-          res = this.alu(kind, a, b, sz);
+          if (this.mod === 3) {
+            if (sz === 2) { res = this.alu(kind, r[this.reg] | 0, r[this.rm] | 0, 2); if (kind !== 7) r[this.reg] = res; }
+            else { res = this.alu(kind, this.getR(sz, this.reg), this.getR(sz, this.rm), sz); if (kind !== 7) this.setR(sz, this.reg, res); }
+            this.cycles += t.rr;
+            return;
+          }
+          res = sz === 2 ? this.alu(kind, r[this.reg] | 0, this.rd32i(this.eseg, this.eoff), 2) : this.alu(kind, this.getR(sz, this.reg), this.rdm(sz, this.eseg, this.eoff), sz);
           if (kind !== 7) this.setR(sz, this.reg, res);
-          this.cycles += this.mod === 3 ? t.rr : t.rm;
+          this.cycles += t.rm;
           return;
         default:
           sz = form === 4 ? 0 : osz;
@@ -732,8 +748,24 @@ export class Cpu {
         this.cycles += t.xchg;
         return;
       }
-      case 0x88: case 0x89: { const sz = op & 1 ? osz : 0; this.modrm(); this.setE(sz, this.getR(sz, this.reg)); this.cycles += this.mod === 3 ? t.rr : t.store; return; }
-      case 0x8a: case 0x8b: { const sz = op & 1 ? osz : 0; this.modrm(); this.setR(sz, this.reg, this.getE(sz)); this.cycles += this.mod === 3 ? t.rr : t.load; return; }
+      case 0x88: case 0x89: { // MOV r/m, r
+        const sz = op & 1 ? osz : 0;
+        this.modrm();
+        if (this.mod === 3) { this.setR(sz, this.rm, this.getR(sz, this.reg)); this.cycles += t.rr; return; }
+        if (sz === 0) this.wr8(this.eseg, this.eoff, this.getR(0, this.reg)); else if (sz === 1) this.wr16(this.eseg, this.eoff, r[this.reg]); else this.wr32(this.eseg, this.eoff, r[this.reg]);
+        this.cycles += t.store;
+        return;
+      }
+      case 0x8a: case 0x8b: { // MOV r, r/m
+        const sz = op & 1 ? osz : 0;
+        this.modrm();
+        if (this.mod === 3) { this.setR(sz, this.reg, this.getR(sz, this.rm)); this.cycles += t.rr; return; }
+        if (sz === 0) this.set8(this.reg, this.rd8(this.eseg, this.eoff));
+        else if (sz === 1) this.set16(this.reg, this.rd16(this.eseg, this.eoff));
+        else r[this.reg] = this.rd32i(this.eseg, this.eoff);
+        this.cycles += t.load;
+        return;
+      }
       case 0x8c: // MOV r/m, sreg
         this.modrm();
         if (this.reg > (this.level ? 5 : 3)) throw new CpuFault(6);
