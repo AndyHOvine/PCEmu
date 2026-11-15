@@ -244,14 +244,13 @@ export class Cpu {
   rdm(sz, s, off) { return sz === 0 ? this.rd8(s, off) : sz === 1 ? this.rd16(s, off) : this.rd32(s, off); }
   wrm(sz, s, off, v) { if (sz === 0) this.wr8(s, off, v); else if (sz === 1) this.wr16(s, off, v); else this.wr32(s, off, v); }
 
-  // instruction bytes. exec() sets ipEnd: below it, IP is in the segment and the instruction
-  // not too long yet, so only the byte need be read.
+  // instruction bytes. exec() sets ipEnd: below it, IP is in the segment, the instruction not
+  // too long yet and the byte in the RAM below A0000h, so only the byte need be read.
   fb() {
     const ip = this.ip;
     if (ip < this.ipEnd) {
-      const a = this.csBase + ip;
       this.ip = ip + 1;
-      return a < 0xa0000 ? this.mem[a] : this.rb(a);
+      return this.mem[this.csBase + ip];
     }
     return this.fbSlow();
   }
@@ -267,9 +266,20 @@ export class Cpu {
     if (len > this.maxLen) throw new CpuFault(13);
     return v;
   }
-  fw() { const lo = this.fb(); return lo | (this.fb() << 8); }
+  // (a word or doubleword in one go when all of it is in fb's quick reach)
+  fw() {
+    const ip = this.ip;
+    if (ip + 1 < this.ipEnd) { this.ip = ip + 2; const m = this.mem, a = this.csBase + ip; return m[a] | (m[a + 1] << 8); }
+    const lo = this.fb();
+    return lo | (this.fb() << 8);
+  }
   fd() { return this.fdi() >>> 0; }
-  fdi() { const lo = this.fw(); return lo | (this.fw() << 16); } // (as int32: see alu)
+  fdi() { // (as int32: see alu)
+    const ip = this.ip;
+    if (ip + 3 < this.ipEnd) { this.ip = ip + 4; const m = this.mem, a = this.csBase + ip; return m[a] | (m[a + 1] << 8) | (m[a + 2] << 16) | (m[a + 3] << 24); }
+    const lo = this.fw();
+    return lo | (this.fw() << 16);
+  }
   fimm(sz) { return sz === 0 ? this.fb() : sz === 1 ? this.fw() : this.fd(); }
   fs8() { return (this.fb() << 24) >> 24; }
 
@@ -300,18 +310,19 @@ export class Cpu {
     }
   }
 
+  // (the registers' low halves only, so the sum stays a small integer)
   ea16() {
     const r = this.r, mod = this.mod;
     let off, seg = DS;
     switch (this.rm) {
-      case 0: off = r[EBX] + r[ESI]; break;
-      case 1: off = r[EBX] + r[EDI]; break;
-      case 2: off = r[EBP] + r[ESI]; seg = SS; break;
-      case 3: off = r[EBP] + r[EDI]; seg = SS; break;
-      case 4: off = r[ESI]; break;
-      case 5: off = r[EDI]; break;
-      case 6: if (mod === 0) { off = this.fw(); } else { off = r[EBP]; seg = SS; } break;
-      default: off = r[EBX];
+      case 0: off = (r[EBX] & 0xffff) + (r[ESI] & 0xffff); break;
+      case 1: off = (r[EBX] & 0xffff) + (r[EDI] & 0xffff); break;
+      case 2: off = (r[EBP] & 0xffff) + (r[ESI] & 0xffff); seg = SS; break;
+      case 3: off = (r[EBP] & 0xffff) + (r[EDI] & 0xffff); seg = SS; break;
+      case 4: off = r[ESI] & 0xffff; break;
+      case 5: off = r[EDI] & 0xffff; break;
+      case 6: if (mod === 0) { off = this.fw(); } else { off = r[EBP] & 0xffff; seg = SS; } break;
+      default: off = r[EBX] & 0xffff;
     }
     if (mod === 1) off += this.fs8();
     else if (mod === 2) off += this.fw();
@@ -633,9 +644,9 @@ export class Cpu {
     this.sp0 = this.r[ESP] | 0; // (as int32, which needs no box)
     this.seg = -1;
     this.rep = 0;
-    // the quick fetch's end (fb)
-    const end = ip0 + this.maxLen;
-    this.ipEnd = end < this.ipCap ? end : this.ipCap;
+    // the quick fetch's end (fb): none when the instruction could reach past the RAM
+    const end = ip0 + this.maxLen, ipEnd = end < this.ipCap ? end : this.ipCap;
+    this.ipEnd = this.csBase + ipEnd <= 0xa0000 ? ipEnd : 0;
 
     let os = 0, as = 0, op = this.fb(), lock = false;
     // the prefixes (most instructions have none, and prefix[] says so at once)
