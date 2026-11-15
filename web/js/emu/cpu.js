@@ -413,19 +413,18 @@ export class Cpu {
     if (count === 0) return v;
     const bits = SIZE[sz] * 8, m = MASK[sz], top = bits - 1;
     let f = this.flags, r = v;
-    const msb = (x) => (x >>> top) & 1;
     switch (op) {
       case 0: { // ROL
         const n = count % bits;
         if (n) r = sz === 2 ? ((r << n) | (r >>> (bits - n))) >>> 0 : ((r << n) | (r >>> (bits - n))) & m;
         const c = r & 1;
-        f = (f & ~(CF | OF)) | c | ((msb(r) ^ c) ? OF : 0);
+        f = (f & ~(CF | OF)) | c | ((((r >>> top) & 1) ^ c) ? OF : 0);
         break;
       }
       case 1: { // ROR
         const n = count % bits;
         if (n) r = sz === 2 ? ((r >>> n) | (r << (bits - n))) >>> 0 : ((r >>> n) | (r << (bits - n))) & m;
-        const c = msb(r);
+        const c = (r >>> top) & 1;
         f = (f & ~(CF | OF)) | c | ((c ^ ((r >>> (top - 1)) & 1)) ? OF : 0);
         break;
       }
@@ -433,11 +432,11 @@ export class Cpu {
         let c = f & CF;
         const n = sz === 0 ? count % 9 : sz === 1 ? count % 17 : count;
         for (let i = 0; i < n; i++) {
-          const out = msb(r);
+          const out = (r >>> top) & 1;
           r = sz === 2 ? ((r << 1) | c) >>> 0 : ((r << 1) | c) & m;
           c = out;
         }
-        f = (f & ~(CF | OF)) | c | ((msb(r) ^ c) ? OF : 0);
+        f = (f & ~(CF | OF)) | c | ((((r >>> top) & 1) ^ c) ? OF : 0);
         break;
       }
       case 3: { // RCR
@@ -448,7 +447,7 @@ export class Cpu {
           r = sz === 2 ? ((r >>> 1) | (c << top)) >>> 0 : (r >>> 1) | (c << top);
           c = out;
         }
-        f = (f & ~(CF | OF)) | c | ((msb(r) ^ ((r >>> (top - 1)) & 1)) ? OF : 0);
+        f = (f & ~(CF | OF)) | c | ((((r >>> top) & 1) ^ ((r >>> (top - 1)) & 1)) ? OF : 0);
         break;
       }
       case 4: case 6: { // SHL
@@ -457,13 +456,13 @@ export class Cpu {
           c = (r >>> (bits - count)) & 1;
           r = count === bits ? 0 : sz === 2 ? (r << count) >>> 0 : (r << count) & m;
         } else { c = 0; r = 0; }
-        f = (f & ~ARITH) | c | this.szp(r, sz) | ((msb(r) ^ c) ? OF : 0);
+        f = (f & ~ARITH) | c | this.szp(r, sz) | ((((r >>> top) & 1) ^ c) ? OF : 0);
         break;
       }
       case 5: { // SHR
         let c;
         if (count <= bits) { c = (r >>> (count - 1)) & 1; r = count === bits ? 0 : r >>> count; } else { c = 0; r = 0; }
-        f = (f & ~ARITH) | c | this.szp(r, sz) | (count === 1 ? (msb(v) ? OF : 0) : 0);
+        f = (f & ~ARITH) | c | this.szp(r, sz) | (count === 1 && (v >>> top) & 1 ? OF : 0);
         break;
       }
       default: { // SAR
@@ -1117,7 +1116,7 @@ export class Cpu {
           this.flags = (this.flags & ~ARITH) | this.szp(p & 0xffff, 1);
           this.cycles += t.mul16;
         } else {
-          const [lo, hi] = signed ? imul64(r[EAX], v) : mul64(r[EAX], v);
+          const lo = signed ? imul64(r[EAX], v) : mul64(r[EAX], v), hi = mulHigh;
           r[EAX] = lo; r[EDX] = hi;
           over = signed ? hi !== ((lo | 0) < 0 ? 0xffffffff : 0) : hi !== 0;
           this.flags = (this.flags & ~ARITH) | this.szp(lo, 2);
@@ -1217,37 +1216,33 @@ export class Cpu {
     let count = rep ? (as ? r[ECX] : r[ECX] & 0xffff) : 1;
     if (count === 0) { this.cycles += t.misc; return; }
     let rounds = 0;
-    const getSI = () => (as ? r[ESI] : r[ESI] & 0xffff);
-    const getDI = () => (as ? r[EDI] : r[EDI] & 0xffff);
-    const setSI = (v) => { if (as) r[ESI] = v; else this.set16(ESI, v); };
-    const setDI = (v) => { if (as) r[EDI] = v; else this.set16(EDI, v); };
     for (;;) {
-      const si = getSI(), di = getDI();
+      const si = as ? r[ESI] : r[ESI] & 0xffff, di = as ? r[EDI] : r[EDI] & 0xffff;
       let stop = false;
       let stage = 0; // which access is under way: 0 the first, 1 the second
       try {
         switch (kind) {
-          case 0xa4: { const v = this.rdm(sz, src, si); stage = 1; this.wrm(sz, ES, di, v); setSI((si + d) & amask); setDI((di + d) & amask); this.cycles += t.movs; break; }
+          case 0xa4: { const v = this.rdm(sz, src, si); stage = 1; this.wrm(sz, ES, di, v); this.setIndex(ESI, (si + d) & amask); this.setIndex(EDI, (di + d) & amask); this.cycles += t.movs; break; }
           case 0xa6: {
             const b = this.rdm(sz, ES, di); stage = 1; // ES:DI is read first
             const a = this.rdm(sz, src, si);
             this.alu(7, a, b, sz);
-            setSI((si + d) & amask); setDI((di + d) & amask);
+            this.setIndex(ESI, (si + d) & amask); this.setIndex(EDI, (di + d) & amask);
             if (rep) stop = (rep === 0xf3) !== !!(this.flags & ZF);
             this.cycles += t.cmps;
             break;
           }
-          case 0xaa: this.wrm(sz, ES, di, this.getR(sz, 0)); setDI((di + d) & amask); this.cycles += t.stos; break;
-          case 0xac: this.setR(sz, 0, this.rdm(sz, src, si)); setSI((si + d) & amask); this.cycles += t.lods; break;
+          case 0xaa: this.wrm(sz, ES, di, this.getR(sz, 0)); this.setIndex(EDI, (di + d) & amask); this.cycles += t.stos; break;
+          case 0xac: this.setR(sz, 0, this.rdm(sz, src, si)); this.setIndex(ESI, (si + d) & amask); this.cycles += t.lods; break;
           case 0xae: {
             this.alu(7, this.getR(sz, 0), this.rdm(sz, ES, di), sz);
-            setDI((di + d) & amask);
+            this.setIndex(EDI, (di + d) & amask);
             if (rep) stop = (rep === 0xf3) !== !!(this.flags & ZF);
             this.cycles += t.scas;
             break;
           }
-          case 0x6c: this.wrm(sz, ES, di, this.portIn(r[EDX] & 0xffff, sz)); setDI((di + d) & amask); this.cycles += t.ins; break;
-          case 0x6e: this.portOut(r[EDX] & 0xffff, this.rdm(sz, src, si), sz); setSI((si + d) & amask); this.cycles += t.outs; break;
+          case 0x6c: this.wrm(sz, ES, di, this.portIn(r[EDX] & 0xffff, sz)); this.setIndex(EDI, (di + d) & amask); this.cycles += t.ins; break;
+          case 0x6e: this.portOut(r[EDX] & 0xffff, this.rdm(sz, src, si), sz); this.setIndex(ESI, (si + d) & amask); this.cycles += t.outs; break;
         }
       } catch (e) {
         // on the 286, a word access at offset FFFFh faults after moving the pointers of the
@@ -1255,10 +1250,10 @@ export class Cpu {
         if (e instanceof CpuFault && this.level === 0) {
           const usesSI = kind === 0xa4 || kind === 0xa6 || kind === 0xac || kind === 0x6e;
           const usesDI = kind === 0xa4 || kind === 0xa6 || kind === 0xaa || kind === 0xae || kind === 0x6c;
-          if (kind === 0xa6) { setDI((di + d) & amask); if (stage === 1) setSI((si + d) & amask); }
+          if (kind === 0xa6) { this.setIndex(EDI, (di + d) & amask); if (stage === 1) this.setIndex(ESI, (si + d) & amask); }
           else {
-            if (usesSI) setSI((si + d) & amask);
-            if (usesDI && (stage === 1 || !usesSI)) setDI((di + d) & amask);
+            if (usesSI) this.setIndex(ESI, (si + d) & amask);
+            if (usesDI && (stage === 1 || !usesSI)) this.setIndex(EDI, (di + d) & amask);
           }
           // REP's count goes down too (this matches most of the 286's cases, not all)
           if (rep) { count = (count - 1) & 0xffff; if (as) r[ECX] = count; else this.set16(ECX, count); }
@@ -1278,6 +1273,9 @@ export class Cpu {
       }
     }
   }
+
+  // SI or DI (i) after a string's round: all of it with a 32-bit address, else the low half
+  setIndex(i, v) { if (this.as) this.r[i] = v; else this.set16(i, v); }
 
   // ---------------------------------------------------------------- 0F xx
   exec0f(osz) {
@@ -1508,21 +1506,24 @@ export class Cpu {
   }
 }
 
-// 32 x 32 to 64 bits, unsigned: [low, high]
+// 32 x 32 to 64 bits, unsigned: the low half, and the high half in mulHigh (no array to make)
+let mulHigh = 0;
 function mul64(a, b) {
   a >>>= 0; b >>>= 0;
   const al = a & 0xffff, ah = a >>> 16, bl = b & 0xffff, bh = b >>> 16;
   const ll = al * bl, lh = al * bh, hl = ah * bl, hh = ah * bh;
   const mid = (ll >>> 16) + (lh & 0xffff) + (hl & 0xffff);
   const lo = ((mid & 0xffff) << 16 | (ll & 0xffff)) >>> 0;
-  const hi = (hh + (lh >>> 16) + (hl >>> 16) + Math.floor(mid / 0x10000)) >>> 0;
-  return [lo, hi];
+  mulHigh = (hh + (lh >>> 16) + (hl >>> 16) + Math.floor(mid / 0x10000)) >>> 0;
+  return lo;
 }
 
+// signed, the same way
 function imul64(a, b) {
-  const [lo, hi0] = mul64(a, b);
-  let hi = hi0;
+  const lo = mul64(a, b);
+  let hi = mulHigh;
   if (a & 0x80000000) hi = (hi - (b >>> 0)) >>> 0;
   if (b & 0x80000000) hi = (hi - (a >>> 0)) >>> 0;
-  return [lo, hi];
+  mulHigh = hi;
+  return lo;
 }
