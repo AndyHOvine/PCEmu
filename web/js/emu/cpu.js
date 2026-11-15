@@ -83,6 +83,9 @@ export class Cpu {
     this.model = model;
     this.level = model === '286' ? 0 : model === '386' ? 1 : 2;
     this.is386 = this.level >= 1;
+    this.maxLen = this.level === 0 ? 10 : 15; // an instruction's bytes at most
+    // fb's quick way ends here: the 286's IP wraps at FFFFh, so its last byte goes the slow way
+    this.ipCap = this.level === 0 ? 0xffff : 0x10000;
     // (made in one go: an object filled a key at a time goes slow, into dictionary mode)
     this.t = Object.fromEntries(Object.entries(TIMES).map(([k, v]) => [k, v[this.level]]));
   }
@@ -91,6 +94,7 @@ export class Cpu {
     this.r.fill(0);
     this.s.fill(0);
     this.base.fill(0);
+    this.csBase = 0; // base[CS], kept at hand for fetching
     this.ip = 0;
     this.flags = 2;
     this.cycles = 0;
@@ -108,7 +112,7 @@ export class Cpu {
     this.resume = false;
     this.faultKeepsRegs = false;
     this.left = false; // run() leaves after this instruction (a trap was asked)
-    this.ip0 = 0; this.ipEnd = 0; this.maxLen = 15; // the instruction's start, and fb's quick end
+    this.ip0 = 0; this.sp0 = 0; this.ipEnd = 0; // the instruction's start, and fb's quick end
   }
 
   // ---------------------------------------------------------------- registers by name
@@ -154,7 +158,11 @@ export class Cpu {
     if (i < 4) this.r[i] = (this.r[i] & 0xffffff00) | (v & 0xff);
     else this.r[i - 4] = (this.r[i - 4] & 0xffff00ff) | ((v & 0xff) << 8);
   }
-  setSeg(i, v) { this.s[i] = v; this.base[i] = (v & 0xffff) << 4; }
+  setSeg(i, v) {
+    this.s[i] = v;
+    this.base[i] = (v & 0xffff) << 4;
+    if (i === CS) this.csBase = (v & 0xffff) << 4;
+  }
 
   getR(sz, i) {
     if (sz === 0) return i < 4 ? this.r[i] & 0xff : (this.r[i - 4] >> 8) & 0xff;
@@ -233,7 +241,7 @@ export class Cpu {
   fb() {
     const ip = this.ip;
     if (ip < this.ipEnd) {
-      const a = this.base[CS] + ip;
+      const a = this.csBase + ip;
       this.ip = ip + 1;
       return a < 0xa0000 ? this.mem[a] : this.rb(a);
     }
@@ -505,17 +513,11 @@ export class Cpu {
       if (pc < tf.length && tf[pc] !== 0 && this.onTrap !== null && this.onTrap(pc)) return;
     }
     this.resume = false;
-    const ip0 = this.ip, sp0 = this.r[ESP], trap = this.flags & TF;
+    const trap = this.flags & TF;
     try {
       this.exec();
     } catch (e) {
-      if (!(e instanceof CpuFault)) throw e;
-      this.ip = ip0;
-      if (!this.faultKeepsRegs) this.r[ESP] = sp0;
-      this.faultKeepsRegs = false;
-      this.halted = false;
-      this.resume = false;
-      this.interrupt(e.n);
+      this.fault(e);
       return;
     }
     this.instructions++;
@@ -527,59 +529,64 @@ export class Cpu {
   // that: a trap that skipped its instruction, say), and after a trap or a callback (which
   // can end the frame for a debugger, or change the machine).
   run(stop) {
-    let ip0 = 0, sp0 = 0;
-    for (;;) {
-      try {
-        while (this.cycles < stop && !this.halted) {
-          const c = this.cycles;
-          if (this.intr && !this.inhibit && (this.flags & IF)) {
-            const v = this.pic.ack();
-            if (v >= 0) {
-              this.interrupt(v);
-              continue;
-            }
-          }
-          this.inhibit = false;
-          const tf = this.trapFlags;
-          if (tf !== null && !this.resume) {
-            const pc = (this.base[CS] + this.ip) & this.amask;
-            if (pc < tf.length && tf[pc] !== 0 && this.onTrap !== null) {
-              if (this.onTrap(pc)) return this.cycles === c;
-              // the instruction runs, then the loop is left (below)
-              this.left = true;
-            }
-          }
-          this.resume = false;
-          ip0 = this.ip; sp0 = this.r[ESP];
-          const trap = this.flags & TF;
-          this.exec();
-          this.instructions++;
-          if (trap && !this.resume) this.interrupt(1);
-          if (this.cycles === c) return true;
-          if (this.left) { this.left = false; return false; }
+    while (this.cycles < stop && !this.halted) {
+      const c = this.cycles;
+      if (this.intr && !this.inhibit && (this.flags & IF)) {
+        const v = this.pic.ack();
+        if (v >= 0) {
+          this.interrupt(v);
+          continue;
         }
-        return false;
-      } catch (e) {
-        if (!(e instanceof CpuFault)) { this.left = false; throw e; }
-        this.ip = ip0;
-        if (!this.faultKeepsRegs) this.r[ESP] = sp0;
-        this.faultKeepsRegs = false;
-        this.halted = false;
-        this.resume = false;
-        this.interrupt(e.n);
-        if (this.left) { this.left = false; return false; }
       }
+      this.inhibit = false;
+      const tf = this.trapFlags;
+      if (tf !== null && !this.resume) {
+        const pc = (this.base[CS] + this.ip) & this.amask;
+        if (pc < tf.length && tf[pc] !== 0 && this.onTrap !== null) {
+          if (this.onTrap(pc)) return this.cycles === c;
+          // the instruction runs, then the loop is left (below)
+          this.left = true;
+        }
+      }
+      this.resume = false;
+      const trap = this.flags & TF;
+      try {
+        this.exec();
+      } catch (e) {
+        this.fault(e);
+        if (this.left) { this.left = false; return false; }
+        continue;
+      }
+      this.instructions++;
+      if (trap && !this.resume) this.interrupt(1);
+      if (this.cycles === c) return true;
+      if (this.left) { this.left = false; return false; }
     }
+    return false;
+  }
+
+  // the instruction exec() was running faulted (anything else thrown goes on up): it is
+  // taken back to its start and the fault's interrupt taken
+  fault(e) {
+    if (!(e instanceof CpuFault)) { this.left = false; throw e; }
+    this.ip = this.ip0;
+    if (!this.faultKeepsRegs) this.r[ESP] = this.sp0;
+    this.faultKeepsRegs = false;
+    this.halted = false;
+    this.resume = false;
+    this.interrupt(e.n);
   }
 
   exec() {
     const ip0 = this.ip;
     this.ip0 = ip0;
+    this.sp0 = this.r[ESP] | 0; // (as int32, which needs no box)
     this.seg = -1;
     this.rep = 0;
-    this.maxLen = this.level === 0 ? 10 : 15;
-    // the quick fetch's end (fb): the 286's IP wraps at FFFFh, so its last byte goes the slow way
-    this.ipEnd = Math.min(ip0 + this.maxLen, this.level === 0 ? 0xffff : 0x10000);
+    // the quick fetch's end (fb)
+    const end = ip0 + this.maxLen;
+    this.ipEnd = end < this.ipCap ? end : this.ipCap;
+
     let os = 0, as = 0, op, lock = false;
     for (;;) {
       op = this.fb();
@@ -612,6 +619,7 @@ export class Cpu {
         case 0: case 1:
           sz = form === 0 ? 0 : osz;
           this.modrm();
+          if (sz === 2 && this.mod === 3) { const d = this.rm; res = this.alu(kind, r[d], r[this.reg], 2); if (kind !== 7) r[d] = res; this.cycles += t.rr; return; }
           a = this.getE(sz); b = this.getR(sz, this.reg);
           res = this.alu(kind, a, b, sz);
           if (kind !== 7) this.setE(sz, res);
