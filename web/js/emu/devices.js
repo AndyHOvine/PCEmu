@@ -362,3 +362,97 @@ export class Joystick {
   saveState() { return { axes: this.axes.slice(), buttons: this.buttons, sticks: this.sticks, fired: this.fired }; }
   loadState(s) { Object.assign(this, s); }
 }
+
+// ---------------------------------------------------------------- the DMA controller
+// The first 8237 (channels 0-3, a byte at a time) at 00h-0Fh and its page registers (87h,
+// 83h, 81h, 82h): each channel's address and count (written low byte then high, through the
+// flip-flop that 0Ch clears), the mode (0Bh: single or auto-initialise, up or down), the mask
+// (0Ah one channel, 0Fh all, 0Eh none, 0Dh the master clear) and the status (08h: a channel's
+// count ran out, cleared by reading it). A transfer of count + 1 bytes stays in its 64K page:
+// the address wraps from FFFFh to 0000h and the page register is not changed, as on a PC. A
+// device (the Sound Blaster) takes a byte with fetch(); nothing else transfers.
+export const DMA_PAGE_PORTS = [0x87, 0x83, 0x81, 0x82];
+
+export class Dma {
+  constructor(mem) {
+    this.mem = mem;
+    this.base = new Int32Array(4); // the address and count as written
+    this.baseCount = new Int32Array(4);
+    this.addr = new Int32Array(4); // as they are now
+    this.count = new Int32Array(4);
+    this.page = new Int32Array(4);
+    this.mode = new Int32Array(4);
+    this.reset();
+  }
+
+  reset() {
+    this.base.fill(0); this.baseCount.fill(0); this.addr.fill(0); this.count.fill(0);
+    this.page.fill(0); this.mode.fill(0);
+    this.mask = 15;
+    this.status = 0;
+    this.flip = 0;
+  }
+
+  read(port) {
+    if (port < 8) {
+      const c = port >> 1;
+      const v = port & 1 ? this.count[c] : this.addr[c];
+      const b = this.flip ? (v >> 8) & 0xff : v & 0xff;
+      this.flip ^= 1;
+      return b;
+    }
+    if (port === 8) { const s = this.status; this.status &= 0xf0; return s; }
+    if (port === 0x0f) return this.mask | 0xf0;
+    const p = DMA_PAGE_PORTS.indexOf(port);
+    if (p >= 0) return this.page[p];
+    return 0xff;
+  }
+
+  write(port, v) {
+    if (port < 8) {
+      const c = port >> 1;
+      const arr = port & 1 ? this.baseCount : this.base;
+      arr[c] = this.flip ? (arr[c] & 0xff) | (v << 8) : (arr[c] & 0xff00) | v;
+      this.flip ^= 1;
+      if (port & 1) this.count[c] = this.baseCount[c]; else this.addr[c] = this.base[c];
+    } else {
+      switch (port) {
+        case 0x0a: if (v & 4) this.mask |= 1 << (v & 3); else this.mask &= ~(1 << (v & 3)); break;
+        case 0x0b: this.mode[v & 3] = v; break;
+        case 0x0c: this.flip = 0; break;
+        case 0x0d: this.flip = 0; this.mask = 15; this.status = 0; break;
+        case 0x0e: this.mask = 0; break;
+        case 0x0f: this.mask = v & 15; break;
+        default: {
+          const p = DMA_PAGE_PORTS.indexOf(port);
+          if (p >= 0) this.page[p] = v;
+        }
+      }
+    }
+  }
+
+  // the next byte of channel c's transfer from memory, or -1 while the channel is masked
+  fetch(c) {
+    if (this.mask & (1 << c)) return -1;
+    const a = this.addr[c];
+    const v = this.mem[((this.page[c] << 16) | a) & 0xfffff];
+    this.addr[c] = (this.mode[c] & 0x20 ? a - 1 : a + 1) & 0xffff;
+    const n = this.count[c];
+    if (n === 0) {
+      // the count ran out (terminal count): again from the start, or the channel masked
+      this.status |= 1 << c;
+      if (this.mode[c] & 0x10) { this.addr[c] = this.base[c]; this.count[c] = this.baseCount[c]; }
+      else { this.count[c] = 0xffff; this.mask |= 1 << c; }
+    } else this.count[c] = n - 1;
+    return v;
+  }
+
+  saveState() {
+    return { base: this.base.slice(), baseCount: this.baseCount.slice(), addr: this.addr.slice(), count: this.count.slice(), page: this.page.slice(), mode: this.mode.slice(), mask: this.mask, status: this.status, flip: this.flip };
+  }
+
+  loadState(s) {
+    for (const k of ['base', 'baseCount', 'addr', 'count', 'page', 'mode']) this[k].set(s[k]);
+    this.mask = s.mask; this.status = s.status; this.flip = s.flip;
+  }
+}

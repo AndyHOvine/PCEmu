@@ -3,7 +3,7 @@
 // interrupt controller, the keyboard, the VGA's mode 13h and Mode X (planes, latches, write
 // modes, page flips, the start address latched at retrace, line compare, pel panning), the
 // CGA's mode 4, the EGA's write and read modes, the DAC, the AdLib's detection, the speaker,
-// the joystick, the mouse driver, files on C:, the debugger's traps and save states.
+// the Sound Blaster and the DMA controller, the joystick, the mouse driver, files on C:, the debugger's traps and save states.
 // GPL v2 or later, see LICENSE.
 
 import { PC, JOY } from '../../web/js/emu/pc.js';
@@ -553,6 +553,220 @@ for (const video of ['vga', 'cga', 'ega']) {
   let crossings = 0;
   for (let i = 2; i < s.length; i += 2) if ((s[i] >= 0) !== (s[i - 2] >= 0)) crossings++;
   check('speaker: port 61h bit 1 toggled at 1000 Hz gives 500 Hz', Math.abs(crossings / 2 - 500) < 20, String(crossings / 2));
+}
+
+// ---------------------------------------------------------------- the Sound Blaster and the DMA controller
+// (the DSP's reset, version and identification, IRQ 7 from a single-cycle DMA output at the
+// rate's time, the sound it makes, auto-initialise blocks with DAh, pause and continue, an
+// IRQ not acknowledged, the 8237's page wrap and terminal count, BLASTER in the environment)
+const SB_COMMON = `
+  wr: push ax / mov dx, 22Ch / w: in al, dx / test al, 80h / jnz w / pop ax / out dx, al / ret
+  rd: mov dx, 22Eh / r: in al, dx / test al, 80h / jz r / mov dx, 22Ah / in al, dx / ret
+  dsp: mov dx, 226h / mov al, 1 / out dx, al / mov cx, 10 / d1: in al, dx / loop d1
+    mov al, 0 / out dx, al / call rd / ret
+  hook: cli / mov ax, 250Fh / mov dx, irq / int 21h
+    in al, 21h / and al, 7Fh / out 21h, al / sti / ret
+  dma: mov ax, cs / mov dx, 16 / mul dx / add ax, buf / adc dx, 0 / mov si, ax
+    mov al, 5 / out 0Ah, al / out 0Ch, al
+    mov al, bl / out 0Bh, al
+    mov ax, si / out 02h, al / mov al, ah / out 02h, al
+    mov al, dl / out 83h, al
+    mov ax, cx / out 03h, al / mov al, ah / out 03h, al
+    mov al, 1 / out 0Ah, al / ret
+  count: dw 0
+`;
+const SB_IRQ = `irq: push ax / push dx / mov dx, 22Eh / in al, dx / inc word [cs:count] / mov al, 20h / out 20h, al / pop dx / pop ax / iret`;
+// an auto-initialise output: a 200-byte DMA buffer, 100-byte blocks at 10000 Hz
+const SB_AUTO = `
+    call dsp / call hook
+    mov bl, 59h / mov cx, 199 / call dma
+    mov al, 40h / call wr / mov al, 156 / call wr
+    mov al, 48h / call wr / mov al, 99 / call wr / mov al, 0 / call wr
+    mov al, 1Ch / call wr`;
+// a single-cycle output: 1000 bytes at 10000 Hz
+const SB_SINGLE = `
+    call dsp / call hook
+    mov bl, 49h / mov cx, 999 / call dma
+    mov al, 40h / call wr / mov al, 156 / call wr
+    mov al, 0D1h / call wr
+    mov al, 14h / call wr / mov al, 0E7h / call wr / mov al, 3 / call wr`;
+const sbMachine = (src, square = false) => {
+  const m = new PC();
+  m.loadExe(com(src), { name: 'SB.COM' });
+  // a 500 Hz square wave: 10 bytes low, 10 high, at 10000 bytes a second
+  if (square) {
+    const at = labelsOf(src).buf;
+    for (let i = 0; i < 1000; i++) m.poke(m.dos.psp, at + i, (i / 10) & 1 ? 0xc0 : 0x40);
+  }
+  return m;
+};
+const envText = (pc) => {
+  const env = pc.peekWord(pc.dos.psp, 0x2c);
+  let t = '';
+  for (let i = 0; i < 120; i++) t += String.fromCharCode(pc.peek(env, i) || 0x7c);
+  return t;
+};
+{
+  const src = `
+    call dsp / mov [rst], al
+    mov al, 0E1h / call wr / call rd / mov [ver], al / call rd / mov [ver+1], al
+    mov al, 0E0h / call wr / mov al, 55h / call wr / call rd / mov [ident], al
+    ${SB_SINGLE}
+    mov ah, 0 / int 16h
+  ${SB_IRQ}
+  ${SB_COMMON}
+  rst: db 0 / ver: db 0, 0 / ident: db 0
+  buf: db 0
+  `;
+  const L = labelsOf(src);
+  const m = sbMachine(src, true);
+  let tIrq = -1, started = -1;
+  while (m.time < 0.2) {
+    m.runCycles(2000);
+    if (started < 0 && m.blaster.mode) started = m.time;
+    if (tIrq < 0 && m.peekWord(m.dos.psp, L.count)) tIrq = m.time;
+  }
+  const b = (n) => m.peek(m.dos.psp, L[n]);
+  check('Sound Blaster: the DSP resets (AAh)', b('rst') === 0xaa, hex(b('rst'), 2));
+  check('Sound Blaster: version 2.01 (E1h)', b('ver') === 2 && m.peek(m.dos.psp, L.ver + 1) === 1);
+  check('Sound Blaster: identification (E0h) inverts the byte', b('ident') === 0xaa, hex(b('ident'), 2));
+  check('Sound Blaster: one IRQ 7 at the end of 1000 bytes at 10000 Hz (0.1 s)', m.peekWord(m.dos.psp, L.count) === 1 && Math.abs(tIrq - started - 0.1) < 0.001, `${m.peekWord(m.dos.psp, L.count)} at ${(tIrq - started).toFixed(4)}`);
+  check('DMA: terminal count in the status, the channel masked after it', (m.dma.status & 2) && (m.dma.mask & 2) && m.dma.count[1] === 0xffff, `${m.dma.status} ${m.dma.mask}`);
+  check('Sound Blaster: the transfer is over', m.blaster.mode === 0 && m.blaster.next === Infinity);
+}
+{
+  // the sound of it: 0.1 s of 500 Hz, then the last byte held
+  const src = `
+    ${SB_SINGLE}
+    mov ah, 0 / int 16h
+  ${SB_IRQ}
+  ${SB_COMMON}
+  buf: db 0
+  `;
+  const m = sbMachine(src, true);
+  for (let i = 0; i < 14; i++) m.runFrame();
+  const s = m.sound.take();
+  let crossings = 0, peak = 0;
+  for (let i = 2; i < s.length; i += 2) {
+    if ((s[i] >= 0) !== (s[i - 2] >= 0)) crossings++;
+    peak = Math.max(peak, Math.abs(s[i]));
+  }
+  check('Sound Blaster: 0.1 s of a 500 Hz square wave comes out (100 crossings)', Math.abs(crossings - 100) <= 2, String(crossings));
+  check('Sound Blaster: at its volume (bytes 40h and C0h: half of full)', peak > 0.24 && peak < 0.26, peak.toFixed(3));
+}
+{
+  // auto-initialise: an IRQ each block; DAh after the 5th ends it after the 6th
+  const src = `
+    ${SB_AUTO}
+  a: cmp word [count], 5 / jb a
+    mov al, 0DAh / call wr
+    mov ah, 0 / int 16h
+  ${SB_IRQ}
+  ${SB_COMMON}
+  buf: db 0
+  `;
+  const L = labelsOf(src);
+  const m = sbMachine(src);
+  for (let i = 0; i < 10; i++) m.runFrame();
+  check('Sound Blaster: auto-initialise, DAh: 6 blocks then it stops', m.peekWord(m.dos.psp, L.count) === 6 && m.blaster.mode === 0, `${m.peekWord(m.dos.psp, L.count)} ${m.blaster.mode}`);
+  check('DMA: auto-initialise starts again (600 bytes: 3 times round)', m.dma.addr[1] === m.dma.base[1] && m.dma.count[1] === 199 && !(m.dma.mask & 2));
+}
+{
+  // pause (D0h) holds the DMA's count; continue (D4h) goes on
+  const src = `
+    ${SB_AUTO}
+  a: cmp word [count], 1 / jb a
+    mov al, 0D0h / call wr
+    call cnt / mov [v1], ax
+    mov cx, 0 / l: loop l
+    call cnt / mov [v2], ax
+    mov al, 0D4h / call wr
+  b: cmp word [count], 3 / jb b
+    mov al, 1 / mov [done], al
+    mov ah, 0 / int 16h
+  cnt: out 0Ch, al / in al, 03h / mov ah, al / in al, 03h / xchg al, ah / ret
+  ${SB_IRQ}
+  ${SB_COMMON}
+  v1: dw 0 / v2: dw 0 / done: db 0
+  buf: db 0
+  `;
+  const L = labelsOf(src);
+  const m = sbMachine(src);
+  for (let i = 0; i < 10; i++) m.runFrame();
+  const w = (n) => m.peekWord(m.dos.psp, L[n]);
+  check('Sound Blaster: pause holds the DMA (its count read back the same)', w('v1') === w('v2') && w('v1') < 199, `${w('v1')} ${w('v2')}`);
+  check('Sound Blaster: continue plays on', m.peek(m.dos.psp, L.done) === 1);
+}
+{
+  // a handler that doesn't acknowledge (no read of 22Eh): the IRQ isn't raised again
+  const src = `
+    ${SB_AUTO}
+    mov ah, 0 / int 16h
+  irq: push ax / inc word [cs:count] / mov al, 20h / out 20h, al / pop ax / iret
+  ${SB_COMMON}
+  buf: db 0
+  `;
+  const L = labelsOf(src);
+  const m = sbMachine(src);
+  for (let i = 0; i < 5; i++) m.runFrame();
+  check('Sound Blaster: no acknowledgement, no second IRQ', m.peekWord(m.dos.psp, L.count) === 1 && m.blaster.irqs > 3, `${m.peekWord(m.dos.psp, L.count)} of ${m.blaster.irqs}`);
+}
+{
+  // the 8237 by itself: an address that wraps in its 64K page, the count, the flip-flop
+  const m = new PC();
+  m.portOut(0x0a, 5); m.portOut(0x0c, 0); m.portOut(0x0b, 0x49);
+  m.portOut(0x02, 0xfe); m.portOut(0x02, 0xff); m.portOut(0x83, 2);
+  m.portOut(0x03, 3); m.portOut(0x03, 0); m.portOut(0x0a, 1);
+  m.pokeLinear(0x2fffe, 1); m.pokeLinear(0x2ffff, 2); m.pokeLinear(0x20000, 3); m.pokeLinear(0x20001, 4); m.pokeLinear(0x30000, 9);
+  const got = [0, 1, 2, 3, 4].map(() => m.dma.fetch(1));
+  check('DMA: the address wraps within its 64K page; masked after count + 1 bytes', got.join() === '1,2,3,4,-1', got.join());
+  m.portOut(0x0c, 0);
+  const lo = m.portIn(0x02), hi = m.portIn(0x02);
+  check('DMA: the address read back through the flip-flop', lo === 2 && hi === 0, `${lo} ${hi}`);
+  check('DMA: reading the status clears the terminal count', (m.portIn(0x08) & 2) === 2 && (m.portIn(0x08) & 2) === 0);
+}
+{
+  // direct output (10h), the speaker off (D3h), the environment, and no card
+  const src = `
+    call dsp
+    mov al, 0D1h / call wr / mov al, 10h / call wr / mov al, 0FFh / call wr
+    mov ah, 0 / int 16h
+  irq: iret
+  ${SB_COMMON}
+  buf: db 0
+  `;
+  const m = run(src, { frames: 3 });
+  m.sound.take(); m.runFrame();
+  const s = m.sound.take();
+  check('Sound Blaster: direct output (10h FFh) holds the DAC high', s.length > 0 && s[s.length - 2] > 0.45, String(s[s.length - 2]));
+  m.portOut(0x22c, 0xd3); m.sound.take(); m.runFrame();
+  const q = m.sound.take();
+  check('Sound Blaster: the speaker off (D3h) silences it', Math.abs(q[q.length - 2]) < 0.01);
+  check('the environment has BLASTER=A220 I7 D1 T3', envText(m).includes('|BLASTER=A220 I7 D1 T3|'), envText(m).slice(0, 80));
+  const probe = `mov dx, 226h / mov al, 1 / out dx, al / mov al, 0 / out dx, al / mov dx, 22Eh / in al, dx / mov [cs:s], al / mov ax, 4C00h / int 21h / s: db 0`;
+  const none = run(probe, { opts: { blaster: false } });
+  check('no Sound Blaster: its ports read FFh, no BLASTER', none.blaster === null && none.peek(none.dos.psp, labelsOf(probe).s) === 0xff && !envText(none).includes('BLASTER'));
+}
+{
+  // a save state in the middle of a block plays on the same
+  const src = `
+    ${SB_AUTO}
+    mov ah, 0 / int 16h
+  ${SB_IRQ}
+  ${SB_COMMON}
+  buf: db 0
+  `;
+  const L = labelsOf(src);
+  const m = sbMachine(src);
+  m.runFrame(); m.runCycles(12345);
+  const st = m.saveState();
+  for (let i = 0; i < 5; i++) m.runFrame();
+  const a = [m.peekWord(m.dos.psp, L.count), m.dma.addr[1], m.blaster.count];
+  const m2 = new PC();
+  m2.loadState(st);
+  for (let i = 0; i < 5; i++) m2.runFrame();
+  const b = [m2.peekWord(m2.dos.psp, L.count), m2.dma.addr[1], m2.blaster.count];
+  check('Sound Blaster: a save state plays on the same', a.join() === b.join() && a[0] > 5, `${a} / ${b}`);
 }
 
 // ---------------------------------------------------------------- the joystick

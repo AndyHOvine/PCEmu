@@ -1,7 +1,7 @@
 // The PC's sound for PCEmu, written for it in 2026. GPL v2 or later, see LICENSE.
 //
-// The PC speaker and the AdLib card, mixed into one stream of samples (stereo, left and
-// right interleaved, as GBEmu's and ZXEmu's sound give them).
+// The PC speaker, the AdLib card and the Sound Blaster's DAC, mixed into one stream of
+// samples (stereo, left and right interleaved, as GBEmu's and ZXEmu's sound give them).
 //
 // The speaker is on when port 61h bit 1 is set; its level is then timer channel 2's output
 // (when bit 0 lets the channel run) or simply high (when it doesn't, so a program can play
@@ -9,8 +9,13 @@
 // its time, worked out exactly for the square wave of mode 3, which keeps high notes clean,
 // then passed through a high-pass filter as the real speaker's cone would.
 //
-// The sound is worked out when it is needed: before each change to the speaker or the AdLib
-// and at the end of each frame, everything is run up to the machine's time.
+// The Sound Blaster (blaster.js) plays its bytes as the output is made: each output sample
+// is the DAC's level averaged over the sample's time, so the bytes it took from memory are
+// the ones there at their own moments, not later.
+//
+// The sound is worked out when it is needed: before each change to the speaker, the AdLib or
+// the Sound Blaster, at the end of each of the Sound Blaster's blocks, and at the end of each
+// frame, everything is run up to the machine's time.
 
 import { Opl2 } from './opl2.js';
 import { PIT_HZ } from './devices.js';
@@ -25,6 +30,8 @@ export class Sound {
     this.enabled = true;
     this.trim = 1;
     this.speakerVolume = 0.2;
+    this.sbVolume = 0.5;
+    this.sb = null; // the Sound Blaster, when the machine has one (pc.js sets it)
     this.reset();
   }
 
@@ -68,7 +75,11 @@ export class Sound {
     const rate = this.sampleRate * this.trim;
     const want = (now - this.last) * rate + this.frac;
     let n = Math.floor(want);
-    if (n <= 0) return;
+    const sb = this.sb;
+    if (n <= 0) {
+      if (sb) sb.advance(this.m.cpu.cycles);
+      return;
+    }
     this.frac = want - n;
     if (this.count + n > this.buf.length) {
       if (n > 48000) { n = 48000; this.count = 0; } // a long stall: forget it
@@ -90,9 +101,34 @@ export class Sound {
     }
     this.hp = hp;
     this.hpIn = hpIn;
+    if (sb) this.mixBlaster(sb, start, n, this.last * this.m.hz, step * this.m.hz);
     if (this.opl) this.opl.render(buf, start, n);
     this.count += n;
     this.last = now;
+  }
+
+  // the Sound Blaster's DAC into buf[start .. start + n), the output samples from cycle c0,
+  // dc cycles apart: each one the level averaged over its time (the bytes played as it goes)
+  mixBlaster(sb, start, n, c0, dc) {
+    const buf = this.buf, k = this.sbVolume / dc;
+    if (sb.next === Infinity && (sb.level === 0 || !sb.speaker)) {
+      sb.advance(this.m.cpu.cycles);
+      return;
+    }
+    let a = c0;
+    for (let i = 0; i < n; i++) {
+      const b = c0 + (i + 1) * dc;
+      let acc = 0;
+      while (sb.next <= b) {
+        acc += sb.level * (sb.next - a);
+        a = sb.next;
+        sb.step();
+      }
+      acc += sb.level * (b - a);
+      a = b;
+      if (sb.speaker) buf[start + i] += acc * k;
+    }
+    sb.advance(this.m.cpu.cycles);
   }
 
   // the AdLib's ports
@@ -120,12 +156,13 @@ export class Sound {
   }
 
   saveState() {
-    return { last: this.last, frac: this.frac, hp: this.hp, hpIn: this.hpIn, opl: this.opl ? this.opl.saveState() : null };
+    return { last: this.last, frac: this.frac, hp: this.hp, hpIn: this.hpIn, opl: this.opl ? this.opl.saveState() : null, sb: this.sb ? this.sb.saveState() : null };
   }
 
   loadState(s) {
     this.last = s.last; this.frac = s.frac; this.hp = s.hp; this.hpIn = s.hpIn;
     this.count = 0;
     if (this.opl && s.opl) this.opl.loadState(s.opl);
+    if (this.sb && s.sb) this.sb.loadState(s.sb);
   }
 }

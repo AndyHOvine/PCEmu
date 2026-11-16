@@ -149,8 +149,8 @@ export class Dos {
     const isExe = bytes.length >= 28 && ((bytes[0] === 0x4d && bytes[1] === 0x5a) || (bytes[0] === 0x5a && bytes[1] === 0x4d));
     const progName = (name ? name.split(/[\\/]/).pop() : isExe ? 'PROGRAM.EXE' : 'PROGRAM.COM').toUpperCase();
     if (!m.files.has(progName)) this.setFile(progName, bytes.slice());
-    // the environment
-    const env = `PATH=C:\\\0COMSPEC=C:\\COMMAND.COM\0PROMPT=$P$G\0\0`;
+    // the environment (and the Sound Blaster's settings when there is one)
+    const env = `PATH=C:\\\0COMSPEC=C:\\COMMAND.COM\0PROMPT=$P$G\0${m.blaster ? 'BLASTER=A220 I7 D1 T3\0' : ''}\0`;
     const envBytes = [...env].map((ch) => ch.charCodeAt(0)).concat([1, 0], [...`C:\\${progName}\0`].map((ch) => ch.charCodeAt(0)));
     const envSeg = this.alloc(Math.ceil(envBytes.length / 16) + 1, 8); // owned by DOS until the PSP is known
     m.mem.set(envBytes, envSeg << 4);

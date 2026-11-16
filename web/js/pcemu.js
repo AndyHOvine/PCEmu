@@ -16,6 +16,7 @@ export const DEFAULTS = {
   video: 'vga',
   joysticks: 1,
   adlib: true,
+  blaster: true,
   media: {},
   joystick: { keys: DEFAULT_JOY_KEYS, keysOnly: false },
   touchKeys: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', fire1: 'Space', fire2: 'Enter' },
@@ -347,7 +348,7 @@ export class PCEmu {
       m.joystick.sticks = this.sticks;
       return m;
     }
-    return new PC({ cpu, video, mhz, sampleRate: this.audio.sampleRate, adlib: this.opts.adlib, joysticks: this.sticks });
+    return new PC({ cpu, video, mhz, sampleRate: this.audio.sampleRate, adlib: this.opts.adlib, blaster: this.opts.blaster, joysticks: this.sticks });
   }
 
   reset() {

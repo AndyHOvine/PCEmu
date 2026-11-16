@@ -21,7 +21,9 @@ are needed: PCEmu's BIOS and DOS are its own, written in JavaScript.
 - The timer (8253/8254), the interrupt controller (8259), the keyboard controller with real
   scan codes, the analogue joystick port, a Microsoft-compatible mouse driver
 - Sound: the AdLib (Yamaha YM3812, synthesised: FM, waveforms, envelopes, rhythm mode, its
-  timers for detection) and the PC speaker (tones and direct sample playback), mixed together
+  timers for detection), a Sound Blaster 2.0 (DSP 2.01 at 220h, IRQ 7, DMA 1: 8-bit samples by
+  DMA, single-cycle and auto-initialise, and direct output) with the 8237 DMA controller, and
+  the PC speaker (tones and direct sample playback), mixed together
 - Scaling to a 4:3 monitor's shape (or square pixels), scanlines, whole-number scaling
 - Keyboard (the whole PC keyboard), gamepads and keys as the joystick, the mouse (captured or
   following the pointer), touch controls on phones (a d-pad and two buttons)
@@ -283,6 +285,7 @@ actually changed. Set `persistShared: false` to keep a game's choices to itself,
 | `video` | `'vga'`, `'ega'`, `'cga'` | `'vga'` |
 | `joysticks` | joysticks plugged into the game port: 0, 1 or 2 | `1` |
 | `adlib` | an AdLib card at 388h | `true` |
+| `blaster` | a Sound Blaster 2.0 at 220h, IRQ 7, DMA 1 (DOS's environment has `BLASTER=A220 I7 D1 T3`) | `true` |
 | `media.file` | URL of an `.exe`, `.com`, or a `.zip` of a game's files | |
 | `media.run` | the program to start among a ZIP's files | the only one |
 | `media.args` | the program's command line | `''` |
@@ -363,7 +366,7 @@ replace (VS Code's webview does).
 
 ```js
 import { PC, JOY } from './web/js/emu/pc.js';
-const m = new PC({ cpu: '386', video: 'vga' });  // also mhz, sampleRate (48000), adlib (true), joysticks (1), startTime (a Date)
+const m = new PC({ cpu: '386', video: 'vga' });  // also mhz, sampleRate (48000), adlib (true), blaster (true), joysticks (1), startTime (a Date)
 m.files.set('LEVEL.DAT', bytes);       // drive C: (a Map: upper-case name, \ between folders, to Uint8Array)
 m.loadExe(bytes, { args: '/x', name: 'GAME.EXE' });   // an MZ .EXE or a .COM, started
 m.runFrame();             // until the start of the next vertical retrace: the picture complete
@@ -384,6 +387,8 @@ m.video.fb;               // the picture: Uint32Array, video.width x video.heigh
 m.video.frameCompleted;   // 1 once the frame is complete
 m.screenshot();           // { width, height, rgba: Uint8Array }
 m.sound.take();           // the sound since the last take: Float32Array, stereo, interleaved (m.apu is the same)
+m.blaster;                // the Sound Blaster (null without one): mode (0 idle, 1 single-cycle, 2 auto-initialise), count (bytes left in the block), irqs (raised), speaker, level
+m.dma;                    // the 8237: addr[c], count[c], base[c], baseCount[c], page[c], mode[c], mask, status
 m.saveState(); m.loadState(state);    // plain objects with typed arrays
 ```
 
@@ -438,7 +443,8 @@ ZXEmu and GBEmu. What they rely on, which stays as it is:
 `npm test` runs `tools/test/api.mjs` (the machine with small programs written for the tests:
 DOS, an EXE with relocations, the timer, the interrupt controller, the keyboard, the VGA's
 mode 13h and Mode X with page flips, the split screen and pel panning, the CGA's mode 4 on each
-card, the EGA's write and read modes, the DAC, AdLib detection, the speaker, the joystick, the
+card, the EGA's write and read modes, the DAC, AdLib detection, the speaker, the Sound Blaster
+and the DMA controller, the joystick, the
 mouse driver, files, the debugger's traps, save states), `tools/test/cpu-tests.mjs` (the
 SingleStepTests suites, once fetched with `npm run fetch-tests`: about 930 MB, not part of the
 project) and `tools/test/browser.mjs` (the page in a headless Chrome or Edge, when one is
@@ -447,7 +453,7 @@ assembler the test programs are written in. See `tools/test/README.md`.
 
 | Tests | Pass |
 | --- | --- |
-| `api.mjs` | 124 of 124 |
+| `api.mjs` | 149 of 149 |
 | `browser.mjs` | 22 of 22 |
 | SingleStepTests 80286 real mode (326 files) | 1 477 802 of 1 477 997 (99.987%) |
 | SingleStepTests 80386 real mode (941 files) | 1 758 379 of 1 758 699 (99.982%) |
@@ -470,7 +476,10 @@ assembler the test programs are written in. See `tools/test/README.md`.
 - **DOS**: one program; EXEC (4Bh) and the FCB file functions fail; a TSR's exit ends the
   machine. INT 21h 0Ah and reading the console have simple line editing.
 - **The mouse cursor** is drawn over the finished picture, not into video memory.
-- **Sound**: the AdLib's CSM speech mode is not there; no Sound Blaster.
+- **Sound**: the AdLib's CSM speech mode is not there. The Sound Blaster is a 2.0: no ADPCM,
+  no recording (direct input gives silence), no high-speed mode's lock-out, no SB Pro mixer or
+  stereo, no SB16 (16-bit) commands; its MIDI port is not there. Its output is the DAC's level
+  averaged over each output sample, without the card's own filter.
 - **Fonts**: one 8 x 8 font, with the 8 x 14 and 8 x 16 made from it by repeating rows.
 
 ---

@@ -5,6 +5,7 @@ export default {
   video: 'vga', // 'vga', 'ega', 'cga'
   joysticks: 1, // 0, 1 or 2 plugged in
   adlib: true,
+  blaster: true,
   media: { file: 'games/GAME.EXE', run: '', args: '', files: {} },
   joystick: { keys: { up: [], down: [], left: [], right: [], fire1: [], fire2: [] }, keysOnly: false },
   touchKeys: { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', fire1: 'Space', fire2: 'Enter' },

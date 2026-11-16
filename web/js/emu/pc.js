@@ -2,8 +2,8 @@
 //
 // The machine needs no browser: tools and tests run it in Node. It ties the CPU (cpu.js) to
 // 640K of memory, the video card (video.js), the timer, the interrupt controller, the
-// keyboard controller and the joystick port (devices.js), the PC speaker and the AdLib
-// (sound.js), and the BIOS and DOS, which are written in JavaScript (bios.js, dos.js): no
+// keyboard controller, the joystick port and the DMA controller (devices.js), the PC speaker
+// and the AdLib (sound.js), the Sound Blaster (blaster.js), and the BIOS and DOS, which are written in JavaScript (bios.js, dos.js): no
 // IBM or Microsoft code is used or needed. Their interrupt vectors point at small stubs in
 // the ROM area (F000h) that call back into JavaScript, so a program can hook and chain them
 // as on a real PC.
@@ -11,15 +11,16 @@
 // Time is the CPU's clock (12 MHz for the 286, 33 for the 386, 66 for the 486 unless `mhz`
 // says otherwise); `time` is it in seconds. The machine runs a scanline at a time: the video
 // card draws the line, then the CPU runs for the line's length, the timer's interrupts
-// coming at their own moments within it.
+// coming at their own moments within it, and the Sound Blaster's at the end of each block.
 //
 // runFrame() runs until the start of the next vertical retrace: the picture in video.fb is
 // then complete. A program that has exited (exited, exitCode) leaves its last picture.
 
 import { Cpu, FLAGS } from './cpu.js';
 import { Video } from './video.js';
-import { Pic, Pit, KeyboardController, Joystick, PIT_HZ } from './devices.js';
+import { Pic, Pit, KeyboardController, Joystick, Dma, PIT_HZ } from './devices.js';
 import { Sound } from './sound.js';
+import { Blaster } from './blaster.js';
 import { scanBytes, SCAN } from './keys.js';
 import { Bios } from './bios.js';
 import { Dos } from './dos.js';
@@ -29,7 +30,7 @@ export const JOY = { UP: 1, DOWN: 2, LEFT: 4, RIGHT: 8, FIRE1: 16, FIRE2: 32 };
 export { PIT_HZ };
 
 export class PC {
-  constructor({ cpu = '386', video = 'vga', mhz = 0, sampleRate = 48000, adlib = true, joysticks = 1, startTime = null } = {}) {
+  constructor({ cpu = '386', video = 'vga', mhz = 0, sampleRate = 48000, adlib = true, blaster = true, joysticks = 1, startTime = null } = {}) {
     this.model = ['286', '386', '486'].includes(String(cpu)) ? String(cpu) : '386';
     this.card = ['cga', 'ega', 'vga'].includes(video) ? video : 'vga';
     this.mhz = mhz || MHZ[this.model];
@@ -45,8 +46,13 @@ export class PC {
     this.joystick = new Joystick();
     this.joystick.sticks = joysticks;
     this.video = new Video(this, this.card);
+    this.nextSb = Infinity; // the Sound Blaster's next event (the end of a block), in cycles
+    this.dma = new Dma(this.mem);
     this.sound = new Sound(this, { sampleRate, adlib });
     this.apu = this.sound; // GBEmu's name for it
+    // a Sound Blaster 2.0 at 220h, IRQ 7, DMA 1 (DOS's environment says so: BLASTER=...)
+    this.blaster = blaster ? new Blaster(this, this.dma) : null;
+    this.sound.sb = this.blaster;
     this.callbacks = [];
     this.cpu.onCallback = (n) => {
       const fn = this.callbacks[n];
@@ -92,7 +98,9 @@ export class PC {
     this.pit.reset();
     this.kbd.reset();
     this.video.reset();
+    this.dma.reset();
     this.sound.reset();
+    if (this.blaster) this.blaster.reset();
     this.port61 = 0;
     this.port92 = 0;
     this.exited = false;
@@ -138,6 +146,11 @@ export class PC {
       case 0x201: return this.joystick.read(this.time);
       case 0x388: case 0x228: return this.sound.oplStatus();
     }
+    if (port < 0x10 || (port >= 0x81 && port <= 0x87)) {
+      if (this.blaster) this.sound.update(); // (the address and count as they are now)
+      return this.dma.read(port);
+    }
+    if (this.blaster && (port & 0xfff0) === 0x220) return this.blaster.portIn(port);
     return 0xff;
   }
 
@@ -160,6 +173,14 @@ export class PC {
       case 0x388: case 0x228: this.sound.oplAddress(v); return;
       case 0x389: case 0x229: this.sound.oplData(v); return;
     }
+    if (port < 0x10 || (port >= 0x81 && port <= 0x87)) {
+      if (!this.blaster) { this.dma.write(port, v); return; }
+      this.sound.update(); // (the bytes due until now from the registers as they were)
+      this.dma.write(port, v);
+      this.blaster.schedule();
+      return;
+    }
+    if (this.blaster && (port & 0xfff0) === 0x220) this.blaster.portOut(port, v);
   }
 
   portOut16(port, v) { return port >= 0x3b0 && port <= 0x3df ? this.video.portOut16(port, v) : false; }
@@ -238,7 +259,7 @@ export class PC {
     const cpu = this.cpu;
     let stuck = 0;
     while (cpu.cycles < end) {
-      const stop = Math.min(end, this.nextIrq0);
+      const stop = Math.min(end, this.nextIrq0, this.nextSb);
       if (this.exited) cpu.cycles = stop;
       while (cpu.cycles < stop && !cpu.halted) {
         // (run() comes back early after a step that took no time, and after a trap)
@@ -262,6 +283,7 @@ export class PC {
         if (c0.mode === 0 || c0.mode === 4) c0.fired = true;
         this.scheduleIrq0(this.irq0Tick + 0.5);
       }
+      if (cpu.cycles >= this.nextSb) this.sound.update(); // a Sound Blaster block ends: its IRQ
       if (this.video.frameCompleted === 2) break;
     }
   }
@@ -346,6 +368,7 @@ export class PC {
       video: this.video.saveState(),
       pic: this.pic.saveState(),
       pit: this.pit.saveState(),
+      dma: this.dma.saveState(),
       kbd: this.kbd.saveState(),
       joystick: this.joystick.saveState(),
       sound: this.sound.saveState(),
@@ -364,6 +387,7 @@ export class PC {
     this.video.loadState(s.video);
     this.pic.loadState(s.pic);
     this.pit.loadState(s.pit);
+    if (s.dma) this.dma.loadState(s.dma);
     this.kbd.loadState(s.kbd);
     this.joystick.loadState(s.joystick);
     this.sound.loadState(s.sound);
