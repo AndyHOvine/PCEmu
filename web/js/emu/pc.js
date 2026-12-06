@@ -24,13 +24,15 @@ import { Blaster } from './blaster.js';
 import { scanBytes, SCAN } from './keys.js';
 import { Bios } from './bios.js';
 import { Dos } from './dos.js';
+import { Xms } from './xms.js';
 
 export const MHZ = { 286: 12, 386: 33, 486: 66 };
 export const JOY = { UP: 1, DOWN: 2, LEFT: 4, RIGHT: 8, FIRE1: 16, FIRE2: 32 };
 export { PIT_HZ };
 
 export class PC {
-  constructor({ cpu = '386', video = 'vga', mhz = 0, sampleRate = 48000, adlib = true, blaster = true, joysticks = 1, startTime = null } = {}) {
+  // xms: the extended memory a program gets through XMS (HIMEM.SYS), in KB (0: none)
+  constructor({ cpu = '386', video = 'vga', mhz = 0, sampleRate = 48000, adlib = true, blaster = true, joysticks = 1, startTime = null, xms = 3072 } = {}) {
     this.model = ['286', '386', '486'].includes(String(cpu)) ? String(cpu) : '386';
     this.card = ['cga', 'ega', 'vga'].includes(video) ? video : 'vga';
     this.mhz = mhz || MHZ[this.model];
@@ -64,6 +66,7 @@ export class PC {
     this.onFileWrite = null; // (name): a file on C: was written or deleted
     this.startTime = startTime || new Date();
     this.bios = new Bios(this);
+    this.xms = xms > 0 ? new Xms(this, Math.min(xms, 65535)) : null;
     this.dos = new Dos(this);
     this.mouse = this.bios.mouse;
     this.reset();
@@ -374,6 +377,7 @@ export class PC {
       sound: this.sound.saveState(),
       bios: this.bios.saveState(),
       dos: this.dos.saveState(),
+      xms: this.xms ? this.xms.saveState() : null,
       files: [...this.files].map(([k, v]) => [k, v.slice()]),
       regs: { port61: this.port61, port92: this.port92, exited: this.exited, exitCode: this.exitCode, error: this.error, lineEnd: this.lineEnd },
     };
@@ -393,6 +397,7 @@ export class PC {
     this.sound.loadState(s.sound);
     this.bios.loadState(s.bios);
     this.dos.loadState(s.dos);
+    if (this.xms && s.xms) this.xms.loadState(s.xms);
     this.files = new Map(s.files.map(([k, v]) => [k, v.slice()]));
     Object.assign(this, s.regs);
     this.setA20();

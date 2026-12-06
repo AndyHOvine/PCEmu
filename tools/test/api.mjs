@@ -3,7 +3,7 @@
 // interrupt controller, the keyboard, the VGA's mode 13h and Mode X (planes, latches, write
 // modes, page flips, the start address latched at retrace, line compare, pel panning), the
 // CGA's mode 4, the EGA's write and read modes, the DAC, the AdLib's detection, the speaker,
-// the Sound Blaster and the DMA controller, the joystick, the mouse driver, files on C:, the debugger's traps and save states.
+// the Sound Blaster and the DMA controller, the joystick, the mouse driver, XMS, files on C:, the debugger's traps and save states.
 // GPL v2 or later, see LICENSE.
 
 import { PC, JOY } from '../../web/js/emu/pc.js';
@@ -976,6 +976,82 @@ const envText = (pc) => {
   m.configure({ video: 'ega' });
   go(m);
   check('configure: the EGA, the processor kept and its usual speed', m.exited && m.video.isEga && m.model === '286' && m.mhz === 12 && m.peek(m.dos.psp, at.ega) !== 0x10);
+}
+
+// ---------------------------------------------------------------- extended memory through XMS
+// (INT 2Fh 4300h and 4310h, the version, the free memory, allocate, a move each way, a block's
+// size, a move past its end and of an odd length, free, a state saved and loaded, no XMS)
+{
+  const src = `
+    mov ax, 4300h / int 2Fh / mov [there], al
+    mov ax, 4310h / int 2Fh / mov [entry], bx / mov [entry+2], es
+    push cs / pop es
+    mov ah, 0 / call far [entry] / mov [ver], ax
+    mov ah, 8 / call far [entry] / mov [free], ax
+    mov ah, 9 / mov dx, 128 / call far [entry] / mov [oka], ax / mov [hnd], dx
+    mov ah, 8 / call far [entry] / mov [free2], ax
+    mov ax, [hnd] / mov [mv+10], ax / mov word [mv+12], 0 / mov word [mv+14], 1
+    mov ah, 0Bh / mov si, mv / call far [entry] / mov [okm], ax
+    mov ax, [hnd] / mov [back+4], ax / mov word [back+6], 0 / mov word [back+8], 1
+    mov ah, 0Bh / mov si, back / call far [entry] / mov [okb], ax
+    mov ah, 0Eh / mov dx, [hnd] / call far [entry] / mov [size], dx
+    mov ax, [hnd] / mov [past+10], ax
+    mov ah, 0Bh / mov si, past / call far [entry] / mov [errf], bl / mov [okf], ax
+    mov ah, 0Bh / mov si, odd / call far [entry] / mov [erro], bl
+    mov ah, 0Ah / mov dx, [hnd] / call far [entry] / mov [okfree], ax
+    mov ah, 0Ah / mov dx, [hnd] / call far [entry] / mov [errh], bl
+    mov ah, 0 / int 16h
+    mov ax, 4C00h / int 21h
+  there: db 0
+  entry: dd 0
+  ver: dw 0 / free: dw 0 / free2: dw 0 / oka: dw 0 / hnd: dw 0 / okm: dw 0 / okb: dw 0 / size: dw 0
+  okf: dw 0 / errf: db 0 / erro: db 0 / okfree: dw 0 / errh: db 0
+  mv: dd 6 / dw 0 / dw data, 0 / dw 0 / dd 0
+  back: dd 6 / dw 0 / dd 0 / dw 0 / dw got, 0
+  past: dd 4 / dw 0 / dw data, 0 / dw 0 / dd 131070
+  odd: dd 3 / dw 0 / dw data, 0 / dw 0 / dw got, 0
+  data: db 'XMS ok'
+  got: db 0, 0, 0, 0, 0, 0
+  `;
+  const L = labelsOf(src);
+  const m = new PC({ xms: 1024 });
+  m.loadExe(com(src), { name: 'XMS.COM' });
+  // (the move structs' segments: this program's)
+  for (const k of ['mv', 'past', 'odd']) m.pokeWord(m.dos.psp, L[k] + 8, m.dos.psp);
+  m.pokeWord(m.dos.psp, L.odd + 14, m.dos.psp);
+  m.pokeWord(m.dos.psp, L.back + 14, m.dos.psp);
+  for (let i = 0; i < 5; i++) m.runFrame();
+  const w = (n) => m.peekWord(m.dos.psp, L[n]);
+  const b = (n) => m.peek(m.dos.psp, L[n]);
+  let got = '';
+  for (let i = 0; i < 6; i++) got += String.fromCharCode(m.peek(m.dos.psp, L.got + i));
+  check('XMS: INT 2Fh 4300h finds the driver (80h)', b('there') === 0x80, hex(b('there'), 2));
+  check('XMS: version 3.0', w('ver') === 0x300, hex(w('ver')));
+  check('XMS: 1024 KB free, then 896 after 128 are allocated', w('free') === 1024 && w('free2') === 896, `${w('free')} ${w('free2')}`);
+  check('XMS: allocate gives a handle', w('oka') === 1 && w('hnd') !== 0);
+  check('XMS: a move to the block at 64K and back', w('okm') === 1 && w('okb') === 1 && got === 'XMS ok', JSON.stringify(got));
+  check('XMS: the block is 128 KB', w('size') === 128, String(w('size')));
+  check('XMS: a move past the block\'s end fails (A6h)', w('okf') === 0 && b('errf') === 0xa6, hex(b('errf'), 2));
+  check('XMS: an odd length fails (A7h)', b('erro') === 0xa7, hex(b('erro'), 2));
+  check('XMS: free, and a second free of the handle fails (A2h)', w('okfree') === 1 && b('errh') === 0xa2 && m.xms.usedKb === 0, hex(b('errh'), 2));
+}
+{
+  // the block's bytes where the move put them, kept in a saved state
+  const m = new PC();
+  m.loadExe(com(`mov ah, 0 / int 16h`), { name: 'T.COM' });
+  m.runFrame();
+  const c = m.cpu;
+  c.ah = 9; c.dx = 64; m.xms.call();
+  const h = c.dx;
+  m.xms.blocks.get(h).set([1, 2, 3], 1000);
+  const s = m.saveState();
+  m.xms.blocks.get(h).fill(0);
+  m.loadState(s);
+  check('XMS: a block kept in a saved state', m.xms.blocks.get(h)[1001] === 2 && m.xms.usedKb === 64);
+}
+{
+  const m = run(`mov ax, 4300h / int 2Fh / mov [cs:r], al / mov ax, 4C00h / int 21h / r: db 1`, { opts: { xms: 0 } });
+  check('XMS: none on a PC made with xms 0 (4300h gives 0)', m.exited && m.peek(m.dos.psp, labelsOf(`mov ax, 4300h / int 2Fh / mov [cs:r], al / mov ax, 4C00h / int 21h / r: db 1`).r) === 0);
 }
 
 console.log(`${passed} passed, ${failed} failed`);

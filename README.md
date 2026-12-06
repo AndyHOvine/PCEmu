@@ -20,6 +20,8 @@ are needed: PCEmu's BIOS and DOS are its own, written in JavaScript.
   show where they happen
 - The timer (8253/8254), the interrupt controller (8259), the keyboard controller with real
   scan codes, the analogue joystick port, a Microsoft-compatible mouse driver
+- Extended memory through an XMS driver, as HIMEM.SYS gives it (3 MB: allocate, free, moves
+  between it and conventional memory)
 - Sound: the AdLib (Yamaha YM3812, synthesised: FM, waveforms, envelopes, rhythm mode, its
   timers for detection), a Sound Blaster 2.0 (DSP 2.01 at 220h, IRQ 7, DMA 1: 8-bit samples by
   DMA, single-cycle and auto-initialise, and direct output) with the 8237 DMA controller, and
@@ -286,6 +288,7 @@ actually changed. Set `persistShared: false` to keep a game's choices to itself,
 | `joysticks` | joysticks plugged into the game port: 0, 1 or 2 | `1` |
 | `adlib` | an AdLib card at 388h | `true` |
 | `blaster` | a Sound Blaster 2.0 at 220h, IRQ 7, DMA 1 (DOS's environment has `BLASTER=A220 I7 D1 T3`) | `true` |
+| `xms` | the extended memory programs get through XMS, in KB; `0` none | `3072` |
 | `media.file` | URL of an `.exe`, `.com`, or a `.zip` of a game's files | |
 | `media.run` | the program to start among a ZIP's files | the only one |
 | `media.args` | the program's command line | `''` |
@@ -389,6 +392,7 @@ m.screenshot();           // { width, height, rgba: Uint8Array }
 m.sound.take();           // the sound since the last take: Float32Array, stereo, interleaved (m.apu is the same)
 m.blaster;                // the Sound Blaster (null without one): mode (0 idle, 1 single-cycle, 2 auto-initialise), count (bytes left in the block), irqs (raised), speaker, level
 m.dma;                    // the 8237: addr[c], count[c], base[c], baseCount[c], page[c], mode[c], mask, status
+m.xms;                    // the XMS driver (null without it): blocks (a Map of handle to Uint8Array), usedKb
 m.saveState(); m.loadState(state);    // plain objects with typed arrays
 ```
 
@@ -444,7 +448,7 @@ ZXEmu and GBEmu. What they rely on, which stays as it is:
 DOS, an EXE with relocations, the timer, the interrupt controller, the keyboard, the VGA's
 mode 13h and Mode X with page flips, the split screen and pel panning, the CGA's mode 4 on each
 card, the EGA's write and read modes, the DAC, AdLib detection, the speaker, the Sound Blaster
-and the DMA controller, the joystick, the
+and the DMA controller, XMS, the joystick, the
 mouse driver, files, the debugger's traps, save states), `tools/test/cpu-tests.mjs` (the
 SingleStepTests suites, once fetched with `npm run fetch-tests`: about 930 MB, not part of the
 project) and `tools/test/browser.mjs` (the page in a headless Chrome or Edge, when one is
@@ -475,6 +479,8 @@ assembler the test programs are written in. See `tools/test/README.md`.
   program turns it on through the keyboard controller, port 92h or INT 15h AH=24h.
 - **DOS**: one program; EXEC (4Bh) and the FCB file functions fail; a TSR's exit ends the
   machine. INT 21h 0Ah and reading the console have simple line editing.
+- **XMS** is version 3.0 without the HMA, upper memory blocks or locks (0Ch fails): a program
+  reaches extended memory only through its moves. INT 15h AH=88h still says there is none.
 - **The mouse cursor** is drawn over the finished picture, not into video memory.
 - **Sound**: the AdLib's CSM speech mode is not there. The Sound Blaster is a 2.0: no ADPCM,
   no recording (direct input gives silence), no high-speed mode's lock-out, no SB Pro mixer or

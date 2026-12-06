@@ -53,6 +53,7 @@ export class Dos {
     b.service(0x27, () => m.exit(0));
     b.service(0x29, () => this.out(this.cpu.al));
     b.service(0x2f, () => this.int2f());
+    if (m.xms) { m.xms.reset(); m.xms.install(b); }
     b.setVector(0x24, b.r16(0x24 * 4 + 2), b.stub([0xb0, 0x03, 0xcf])); // critical error: fail
     // the memory: one free block from FIRST_MCB to 640K
     this.writeMcb(FIRST_MCB, 0x5a, 0, LAST_PARA - FIRST_MCB);
@@ -762,7 +763,8 @@ export class Dos {
     const c = this.cpu;
     switch (c.ax) {
       case 0x1600: c.al = 0; return; // no Windows
-      case 0x4300: c.al = 0; return; // no XMS
+      case 0x4300: c.al = this.m.xms ? 0x80 : 0; return; // XMS (xms.js) when the PC has it
+      case 0x4310: if (this.m.xms) { c.es = 0xf000; c.bx = this.m.xms.entry; } return;
       case 0x1680: c.al = 0x80; return;
       case 0x1a00: c.al = 0; return; // no ANSI.SYS
     }
